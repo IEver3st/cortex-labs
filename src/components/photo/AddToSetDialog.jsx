@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Car, FolderOpen, Loader2, Lamp, Search, User, X } from "lucide-react";
 import { BODY_PRESETS, CLOTHING_PRESETS, bodyPresetsFor } from "../../lib/eup.js";
+import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../../lib/gta-folder.js";
 import { PHOTO_MODEL_EXTENSIONS, canonicalVehicleClass, filterGameVehicles, vehicleClassLabel } from "../../lib/photo-mode.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 
@@ -46,6 +47,7 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
   const [vehicleClass, setVehicleClass] = useState(ALL_CLASSES);
   const [vehicles, setVehicles] = useState({ status: "idle", list: [], error: "" });
   const [props, setProps] = useState({ status: "idle", list: [], total: 0, error: "" });
+  const [gtaRev, setGtaRev] = useState(0);
   const [gender, setGender] = useState("male");
   const [body, setBody] = useState(BODY_PRESETS.male[0].id);
   const [outfit, setOutfit] = useState(CLOTHING_PRESETS.male[0].id);
@@ -65,6 +67,12 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
   useEffect(() => {
     searchRef.current?.focus();
   }, [kind]);
+
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    vehicleCatalog = null;
+    setVehicles({ status: "idle", list: [], error: "" });
+    setGtaRev((value) => value + 1);
+  }), []);
 
   useEffect(() => {
     if (kind !== "vehicle" || !desktop || vehicles.status !== "idle") return;
@@ -103,7 +111,7 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [desktop, kind, propQuery]);
+  }, [desktop, kind, propQuery, gtaRev]);
 
   const classes = useMemo(
     () => [...new Set(vehicles.list.map((vehicle) => canonicalVehicleClass(vehicle.vehicleClass)).filter(Boolean))]
@@ -252,7 +260,17 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
                 vehicles.status === "loading" ? (
                   <p className="pm-results-note"><Loader2 className="pm-spin" aria-hidden="true" />Reading the vehicle list from the game files…</p>
                 ) : vehicles.status === "error" ? (
-                  <p className="pm-results-note is-error">The vehicle list didn&apos;t load: {vehicles.error}</p>
+                  <p className="pm-results-note is-error">
+                    The vehicle list didn&apos;t load: {vehicles.error}
+                    {desktop && isGtaFolderError(vehicles.error) ? (
+                      <>
+                        {" "}
+                        <button type="button" className="lv-link" onClick={() => openGtaFolderDialog()}>
+                          Select GTA V folder
+                        </button>
+                      </>
+                    ) : null}
+                  </p>
                 ) : matchingVehicles.length === 0 ? (
                   <p className="pm-results-note">No vehicle matches.</p>
                 ) : (
@@ -275,7 +293,17 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
               ) : propQuery.length < 2 ? (
                 <p className="pm-results-note">Type two or more characters to search the game&apos;s props.</p>
               ) : props.status === "error" ? (
-                <p className="pm-results-note is-error">{props.error}</p>
+                <p className="pm-results-note is-error">
+                  {props.error}
+                  {desktop && isGtaFolderError(props.error) ? (
+                    <>
+                      {" "}
+                      <button type="button" className="lv-link" onClick={() => openGtaFolderDialog()}>
+                        Select GTA V folder
+                      </button>
+                    </>
+                  ) : null}
+                </p>
               ) : props.status === "loading" && props.list.length === 0 ? (
                 <p className="pm-results-note"><Loader2 className="pm-spin" aria-hidden="true" />Searching the game files…</p>
               ) : props.list.length === 0 ? (

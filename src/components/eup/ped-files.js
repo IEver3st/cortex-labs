@@ -108,6 +108,18 @@ export function forgetPedGameFiles(ped) {
   pedSkeletonCache.delete(ped);
 }
 
+/** Clears every session game-file cache after the user changes their GTA V location. */
+export function clearAllGameFileCaches() {
+  pedListingCache.clear();
+  pedExportCache.clear();
+  pedSkeletonCache.clear();
+  pedClipCache.clear();
+  gameClipListCache.clear();
+  searchCache.clear();
+  gamePropCache.clear();
+  pedDescriptionCache.clear();
+}
+
 export function exportYtd(path) {
   // The native cache includes mtime and size. A path-only JS cache would keep
   // old exports after an artist saves the texture dictionary again.

@@ -16,6 +16,7 @@ public static partial class Program
 {
     private const string Magic = "CLM1";
     private const ushort Version = 4;
+    private static string? ConfiguredGtaFolder;
     private static string? LoadedGtaKeyFolder;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -30,7 +31,6 @@ public static partial class Program
     };
 
     private static bool JenkIndexLoaded;
-    private static bool SharedArchiveResolved;
     private static SharedTextureArchive? SharedArchive;
     private static readonly Dictionary<string, Dictionary<string, RpfFileEntry>> PedIndexCache = new(StringComparer.OrdinalIgnoreCase);
     private sealed record CachedSharedTexture(string Name, uint NameHash, string HashFileName);
@@ -39,6 +39,13 @@ public static partial class Program
     public static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+
+        var explicitGta = GetArg(args, "--gta-folder");
+        if (string.IsNullOrWhiteSpace(explicitGta))
+        {
+            explicitGta = Environment.GetEnvironmentVariable("CORTEX_GTA_FOLDER");
+        }
+        ConfiguredGtaFolder = string.IsNullOrWhiteSpace(explicitGta) ? null : explicitGta.Trim().Trim('"');
 
         if (args.Any(arg => string.Equals(arg, "--serve", StringComparison.OrdinalIgnoreCase)))
         {
@@ -49,8 +56,8 @@ public static partial class Program
         var outputPath = GetArg(args, "--output");
         if (string.IsNullOrWhiteSpace(inputPath) || string.IsNullOrWhiteSpace(outputPath))
         {
-            Console.Error.WriteLine("Usage: CodeWalkerBridge --input <file.yft|ydr|ydd> --output <file.clmesh>");
-            Console.Error.WriteLine("       CodeWalkerBridge --serve");
+            Console.Error.WriteLine("Usage: CodeWalkerBridge --input <file.yft|ydr|ydd> --output <file.clmesh> [--gta-folder <dir>]");
+            Console.Error.WriteLine("       CodeWalkerBridge --serve [--gta-folder <dir>]");
             return 2;
         }
 
@@ -408,7 +415,7 @@ public static partial class Program
         if (PedIndexCache.TryGetValue(ped, out var cached)) return cached;
 
         var archive = GetSharedTextureArchive()
-            ?? throw new BridgeException("GTA V installation was not found, so ped assets cannot be listed.");
+            ?? throw new BridgeException(GtaMissingMessage("ped assets cannot be listed"));
 
         var index = new Dictionary<string, RpfFileEntry>(StringComparer.OrdinalIgnoreCase);
         var priorities = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -492,7 +499,7 @@ public static partial class Program
         }
 
         var archive = GetSharedTextureArchive()
-            ?? throw new BridgeException("GTA V installation was not found.");
+            ?? throw new BridgeException(GtaMissingMessage());
         var fileName = entry.NameLower ?? file.ToLowerInvariant();
         var targetFolder = string.IsNullOrEmpty(folder) ? outputDir : Path.Combine(outputDir, folder.ToLowerInvariant());
 
@@ -561,7 +568,7 @@ public static partial class Program
         var cached = TryReadPlateListing(outputDir);
         if (cached != null) return cached;
         var archive = GetSharedTextureArchive()
-            ?? throw new BridgeException("GTA V installation was not found.");
+            ?? throw new BridgeException(GtaMissingMessage());
         var entries = (archive.Manager.AllRpfs ?? new List<RpfFile>())
             .SelectMany(rpf => rpf.AllEntries ?? new List<RpfEntry>())
             .OfType<RpfFileEntry>()
@@ -2151,21 +2158,57 @@ public static partial class Program
         return requested;
     }
 
-    /// The RPF scan is the slowest part of a request; cache it for the lifetime of the process.
+    /// The RPF scan is the slowest part of a request; cache it for the lifetime of the process
+    /// once loaded. Missing installs are not cached so retries after configuring GTA V succeed.
     private static SharedTextureArchive? GetSharedTextureArchive()
     {
-        if (SharedArchiveResolved) return SharedArchive;
-        SharedArchive = CreateSharedTextureArchive();
-        SharedArchiveResolved = true;
-        return SharedArchive;
+        if (SharedArchive != null) return SharedArchive;
+        var archive = CreateSharedTextureArchive();
+        if (archive != null) SharedArchive = archive;
+        return archive;
+    }
+
+    private static string GtaMissingMessage(string? consequence = null)
+    {
+        if (!string.IsNullOrWhiteSpace(ConfiguredGtaFolder))
+        {
+            if (!Directory.Exists(ConfiguredGtaFolder))
+            {
+                return $"Selected GTA V folder '{ConfiguredGtaFolder}' does not exist.";
+            }
+            if (File.Exists(Path.Combine(ConfiguredGtaFolder, "GTA5_Enhanced.exe"))
+                && !File.Exists(Path.Combine(ConfiguredGtaFolder, "gta5.exe")))
+            {
+                return $"Selected GTA V folder '{ConfiguredGtaFolder}' is GTA V Enhanced; GTA V Legacy (GTA5.exe) is required.";
+            }
+            if (!IsValidGtaFolder(ConfiguredGtaFolder))
+            {
+                return $"Selected GTA V folder '{ConfiguredGtaFolder}' does not contain GTA5.exe.";
+            }
+            return string.IsNullOrWhiteSpace(consequence)
+                ? $"GTA V archives in '{ConfiguredGtaFolder}' could not be loaded."
+                : $"GTA V archives in '{ConfiguredGtaFolder}' could not be loaded, so {consequence}.";
+        }
+        return string.IsNullOrWhiteSpace(consequence)
+            ? "GTA V installation was not found."
+            : $"GTA V installation was not found, so {consequence}.";
+    }
+
+    private static string? ResolveGtaFolder()
+    {
+        if (!string.IsNullOrWhiteSpace(ConfiguredGtaFolder))
+        {
+            return IsValidGtaFolder(ConfiguredGtaFolder) ? Path.GetFullPath(ConfiguredGtaFolder) : null;
+        }
+        return AutoDetectGtaFolder();
     }
 
     private static SharedTextureArchive? CreateSharedTextureArchive()
     {
-        var gtaFolder = AutoDetectGtaFolder();
+        var gtaFolder = ResolveGtaFolder();
         if (string.IsNullOrWhiteSpace(gtaFolder) || !Directory.Exists(gtaFolder))
         {
-            Console.Error.WriteLine("[archive] GTA V installation folder was not detected; shared textures and ped assets are unavailable.");
+            Console.Error.WriteLine($"[archive] {GtaMissingMessage("shared textures and ped assets are unavailable")}");
             return null;
         }
 
@@ -2283,38 +2326,90 @@ public static partial class Program
         return score;
     }
 
+    private static string? TryReadFiveMGtaFolder()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData)) return null;
+            var ini = Path.Combine(localAppData, "FiveM", "FiveM.app", "CitizenFX.ini");
+            if (!File.Exists(ini) || new FileInfo(ini).Length > 256 * 1024) return null;
+            foreach (var raw in File.ReadLines(ini))
+            {
+                var line = raw.Trim().TrimStart('\uFEFF');
+                if (line.Length == 0 || line[0] is ';' or '#' or '[') continue;
+                var eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                if (!line[..eq].Trim().Equals("IVPath", StringComparison.OrdinalIgnoreCase)) continue;
+                var value = line[(eq + 1)..].Trim().Trim('"').Trim();
+                if (!string.IsNullOrWhiteSpace(value)) return value;
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
     private static string? AutoDetectGtaFolder()
     {
-        var candidates = new List<string?>
-        {
-            @"C:\Program Files\Rockstar Games\Grand Theft Auto V",
-            @"C:\Program Files (x86)\Steam\steamapps\common\Grand Theft Auto V",
-            @"C:\Program Files\Epic Games\GTAV",
-        };
+        var candidates = new List<string?>();
 
         if (OperatingSystem.IsWindows())
         {
-            candidates.Insert(0, TryReadRegistryString(RegistryHive.LocalMachine, RegistryView.Registry32, @"Software\Rockstar Games\GTAV", "InstallFolderSteam"));
-            candidates.Insert(1, TryReadRegistryString(RegistryHive.LocalMachine, RegistryView.Registry32, @"Software\Rockstar Games\Grand Theft Auto V", "InstallFolder"));
-            candidates.Insert(2, TryReadRegistryString(RegistryHive.CurrentUser, RegistryView.Default, @"Software\NewTechnologyStudio\OpenIV.exe\BrowseForFolder", "game_path_Five_pc"));
+            candidates.Add(TryReadFiveMGtaFolder());
+
+            foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
+            {
+                foreach (var subKey in new[] { @"Software\Rockstar Games\GTAV", @"Software\Rockstar Games\Grand Theft Auto V" })
+                {
+                    foreach (var value in new[] { "InstallFolderSteam", "InstallFolderEpic", "InstallFolder", "InstallLocation" })
+                    {
+                        candidates.Add(TryReadRegistryString(RegistryHive.LocalMachine, view, subKey, value));
+                    }
+                }
+            }
+
+            candidates.AddRange(EpicGtaInstallLocations());
         }
 
         foreach (var steamLibrary in EnumerateSteamLibraryPaths())
         {
             candidates.Add(Path.Combine(steamLibrary, @"steamapps\common\Grand Theft Auto V"));
+            candidates.Add(Path.Combine(steamLibrary, @"steamapps\common\Grand Theft Auto V Legacy"));
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            candidates.AddRange(UninstallGtaInstallLocations());
+            candidates.Add(TryReadRegistryString(RegistryHive.CurrentUser, RegistryView.Default, @"Software\NewTechnologyStudio\OpenIV.exe\BrowseForFolder", "game_path_Five_pc"));
+        }
+
+        foreach (var programFiles in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
+        {
+            if (string.IsNullOrEmpty(programFiles)) continue;
+            candidates.Add(Path.Combine(programFiles, "Rockstar Games", "Grand Theft Auto V"));
+            candidates.Add(Path.Combine(programFiles, "Steam", "steamapps", "common", "Grand Theft Auto V"));
+            candidates.Add(Path.Combine(programFiles, "Epic Games", "GTAV"));
         }
 
         foreach (var drive in DriveInfo.GetDrives())
         {
             if (drive.DriveType != DriveType.Fixed || !drive.IsReady) continue;
-            candidates.Add(Path.Combine(drive.RootDirectory.FullName, @"SteamLibrary\steamapps\common\Grand Theft Auto V"));
-            candidates.Add(Path.Combine(drive.RootDirectory.FullName, @"Games\Grand Theft Auto V"));
-            candidates.Add(Path.Combine(drive.RootDirectory.FullName, @"Rockstar Games\Grand Theft Auto V"));
+            var root = drive.RootDirectory.FullName;
+            candidates.Add(Path.Combine(root, @"SteamLibrary\steamapps\common\Grand Theft Auto V"));
+            candidates.Add(Path.Combine(root, @"SteamLibrary\steamapps\common\Grand Theft Auto V Legacy"));
+            candidates.Add(Path.Combine(root, @"Epic Games\GTAV"));
+            candidates.Add(Path.Combine(root, @"EpicGames\GTAV"));
+            candidates.Add(Path.Combine(root, @"Rockstar Games\Grand Theft Auto V"));
+            candidates.Add(Path.Combine(root, @"Games\Grand Theft Auto V"));
+            candidates.Add(Path.Combine(root, @"Games\GTAV"));
         }
 
         foreach (var candidate in candidates)
         {
-            if (IsValidGtaFolder(candidate)) return candidate;
+            if (IsValidGtaFolder(candidate)) return Path.GetFullPath(candidate!);
         }
 
         return null;

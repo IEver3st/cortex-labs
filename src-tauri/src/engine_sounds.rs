@@ -1461,12 +1461,13 @@ const MAX_TONE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PACK_TONES: usize = 24;
 
 fn chosen_gta_folder(app: &tauri::AppHandle, raw: Option<&str>) -> Option<PathBuf> {
-    let text = raw?.trim();
-    if text.is_empty() {
-        return None;
+    if let Some(text) = raw.map(str::trim).filter(|t| !t.is_empty()) {
+        let path = PathBuf::from(text);
+        if path.is_dir() && user_chose(app, &path) {
+            return Some(path);
+        }
     }
-    let path = PathBuf::from(text);
-    (path.is_dir() && user_chose(app, &path)).then_some(path)
+    crate::gta_folder::configured_gta_folder(app).filter(|p| p.is_dir())
 }
 
 fn inspect_sirens(app: &tauri::AppHandle, src: &Path, gta: Option<&Path>) -> Result<Value, String> {

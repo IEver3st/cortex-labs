@@ -22,6 +22,14 @@ Try these checks:
 - Set **Apply to** to **All meshes** to force texture application everywhere.
 - If the model is extremely tiny/huge, check scale/orientation.
 
+## “Game files unavailable: GTA V installation was not found”
+
+Cortex Studio needs **GTA V Legacy** (the folder containing `GTA5.exe`, the same install FiveM uses) to load EUP base peds, game vehicles, props, animations, license plates, and shared vehicle textures.
+
+- Click **Select GTA V folder** next to the error message, or open **Settings → System → GTA V** and choose **Locate…**.
+- You can pick either the main GTA V Legacy folder or select `GTA5.exe` directly inside it.
+- If you only have **GTA V Enhanced** (`GTA5_Enhanced.exe`) installed, Cortex cannot read peds, vehicles, or plates from it — install or point to **GTA V Legacy**.
+
 ## `.yft` fails to load / mentions mesh cache
 
 - Ensure `CodeWalkerBridge.exe` exists in one of the expected locations.

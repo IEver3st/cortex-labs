@@ -746,10 +746,11 @@ public static partial class Program
 
     private static string? ResolveSirenGtaFolder(string? explicitFolder, List<string> warnings)
     {
-        if (!string.IsNullOrWhiteSpace(explicitFolder))
+        var chosen = !string.IsNullOrWhiteSpace(explicitFolder) ? explicitFolder : ConfiguredGtaFolder;
+        if (!string.IsNullOrWhiteSpace(chosen))
         {
-            if (IsSirenGtaFolder(explicitFolder)) return Path.GetFullPath(explicitFolder);
-            warnings.Add($"{explicitFolder} isn't a GTA V install (it needs gta5.exe or GTA5_Enhanced.exe and x64\\audio\\sfx\\RESIDENT.rpf).");
+            if (IsSirenGtaFolder(chosen)) return Path.GetFullPath(chosen);
+            warnings.Add($"{chosen} isn't a GTA V install (it needs gta5.exe or GTA5_Enhanced.exe and x64\\audio\\sfx\\RESIDENT.rpf).");
             return null;
         }
         return DetectSirenGtaFolder();
@@ -773,6 +774,7 @@ public static partial class Program
     private static string? DetectSirenGtaFolder()
     {
         var candidates = new List<string?>();
+        candidates.Add(TryReadFiveMGtaFolder());
         candidates.AddRange(EpicGtaInstallLocations());
         if (OperatingSystem.IsWindows())
         {

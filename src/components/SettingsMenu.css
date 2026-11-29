@@ -452,6 +452,20 @@
   font-size: var(--cx-fs-body);
 }
 
+.settings-gta-state {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6 * var(--u));
+}
+
+.settings-gta-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--cx-confirm);
+}
+
 /* A problem the user must act on: says what is wrong and carries the fix. */
 .settings-callout {
   display: flex;

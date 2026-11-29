@@ -90,7 +90,7 @@ public static partial class Program
     private static SharedTextureArchive RequireArchive(string feature)
     {
         return GetSharedTextureArchive()
-            ?? throw new BridgeException($"GTA V installation was not found, so {feature} are unavailable.");
+            ?? throw new BridgeException(GtaMissingMessage($"{feature} are unavailable"));
     }
 
     private static Dictionary<string, RpfFileEntry> GetYcdIndex(SharedTextureArchive archive)

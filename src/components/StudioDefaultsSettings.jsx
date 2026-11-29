@@ -17,9 +17,9 @@ import {
 } from "../lib/studio-defaults.js";
 
 const SUBJECTS = [
-  { value: "vehicle", label: "Vehicles", desc: "Vehicle and Multi." },
-  { value: "ped", label: "EUP", desc: "EUP Studio and EUP." },
-  { value: "prop", label: "Props", desc: "Prop Studio." },
+  { value: "vehicle", label: "Vehicles", desc: "Applies to Vehicle and Multi workspaces." },
+  { value: "ped", label: "EUP", desc: "Applies to EUP Studio and EUP workspaces." },
+  { value: "prop", label: "Props", desc: "Applies to Prop Studio workspaces." },
 ];
 const STAGES = [
   { value: "workbench", label: "Workbench" },
@@ -57,7 +57,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
           <div>
             <div className="settings-panel-title">Showroom</div>
             <p className="settings-panel-description">
-              How the stage starts in a new workspace. Open and saved workspaces keep their own scene.
+              Starting stage and lighting for new workspaces. Open tabs and saved projects keep their own scene.
             </p>
           </div>
           <Segmented label="Workspace" options={SUBJECTS} value={subject} onChange={setSubject} />
@@ -65,23 +65,23 @@ export default function StudioDefaultsSettings({ value, onChange }) {
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Open in</div>
-            <div className="settings-row-desc">{subjectMeta.desc} Workbench uses your backdrop; Showroom is the photo studio.</div>
+            <div className="settings-row-desc">{subjectMeta.desc} Workbench uses a plain colour backdrop; Showroom uses the lit photo studio.</div>
           </div>
           <Segmented label="Starting stage" options={STAGES} value={scene.stage} onChange={(stage) => updateScene({ stage })} />
         </div>
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Light from</div>
-            <div className="settings-row-desc">Where the showroom spotlight sits</div>
+            <div className="settings-row-desc">Which side the showroom spotlight shines from</div>
           </div>
           <Segmented label="Showroom light direction" options={LIGHTS} value={scene.light} onChange={(next) => updateScene({ light: next })} />
         </div>
-        <SliderRow title="Spotlight" min={0} max={2} step={0.05} value={scene.spot} format={percent} onChange={(spot) => updateScene({ spot })} />
-        <SliderRow title="Floor reflections" min={0} max={1} step={0.05} value={scene.reflect} format={percent} onChange={(reflect) => updateScene({ reflect })} />
+        <SliderRow title="Spotlight" desc="Brightness of the main showroom spotlight" min={0} max={2} step={0.05} value={scene.spot} format={percent} onChange={(spot) => updateScene({ spot })} />
+        <SliderRow title="Floor reflections" desc="How strongly the showroom floor reflects the model and lights" min={0} max={1} step={0.05} value={scene.reflect} format={percent} onChange={(reflect) => updateScene({ reflect })} />
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Light beam</div>
-            <div className="settings-row-desc">Show the spotlight's cone in the air</div>
+            <div className="settings-row-desc">Show a soft light cone in the air beneath the spotlight</div>
           </div>
           <Toggle checked={scene.beam} onChange={(beam) => updateScene({ beam })} ariaLabel="Show the spotlight beam" />
         </div>
@@ -89,7 +89,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
           <div className="settings-row">
             <div className="settings-row-label">
               <div className="settings-row-title">Floor</div>
-              <div className="settings-row-desc">Showroom floor finish</div>
+              <div className="settings-row-desc">Surface material used for the showroom floor</div>
             </div>
             <Select value={scene.floor} onValueChange={(floor) => updateScene({ floor })}>
               <SelectTrigger className="settings-select" aria-label="Showroom floor"><SelectValue /></SelectTrigger>
@@ -102,13 +102,13 @@ export default function StudioDefaultsSettings({ value, onChange }) {
           </div>
         ) : null}
         {"rim" in scene ? (
-          <SliderRow title="Rim light" desc="Back light that separates the subject from the void" min={0} max={2} step={0.05} value={scene.rim} format={percent} onChange={(rim) => updateScene({ rim })} />
+          <SliderRow title="Rim light" desc="Back light that highlights the subject's edges against the dark background" min={0} max={2} step={0.05} value={scene.rim} format={percent} onChange={(rim) => updateScene({ rim })} />
         ) : null}
         {"dark" in scene ? (
-          <SliderRow title="Dark room" desc="Dims the studio so emissives and the prop's own lights carry the shot" min={0} max={1} step={0.01} value={scene.dark} format={percent} onChange={(dark) => updateScene({ dark })} />
+          <SliderRow title="Dark room" desc="Dim the studio lights so glowing parts and the prop's own lights stand out" min={0} max={1} step={0.01} value={scene.dark} format={percent} onChange={(dark) => updateScene({ dark })} />
         ) : null}
         <div className="settings-hotkey-foot">
-          <div className="settings-row-desc">Applies to {subjectMeta.label} only.</div>
+          <div className="settings-row-desc">Applies to new {subjectMeta.label} workspaces only.</div>
           <button type="button" className="settings-mini" onClick={() => updateScene(BUILT_IN_SHOWROOM[subject])}>
             Restore {subjectMeta.label} defaults
           </button>
@@ -119,7 +119,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
         <div className="settings-panel-title">Lighting</div>
         <SliderRow
           title="Light intensity"
-          desc="Studio light level for vehicle and EUP workspaces, and Prop Studio's fill light"
+          desc="Starting brightness for Vehicle and EUP workspaces, and Prop Studio's fill light"
           min={0}
           max={3}
           step={0.05}
@@ -129,7 +129,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
         />
         <SliderRow
           title="Light direction"
-          desc="Compass angle of the vehicle key light. Reset in the Light panel returns here."
+          desc="Compass angle of the main vehicle light. Clicking Reset in the Light panel returns here."
           min={0}
           max={359}
           step={1}
@@ -139,7 +139,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
         />
         <SliderRow
           title="Light height"
-          desc="0° is level with the vehicle, 90° is straight overhead"
+          desc="Vertical angle of the main vehicle light — 0° is level with the ground, 90° is straight overhead"
           min={0}
           max={90}
           step={1}
@@ -148,7 +148,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
           onChange={(lightElevation) => onChange({ lightElevation })}
         />
         <div className="settings-hotkey-foot">
-          <div className="settings-row-desc">Built in: {DEFAULT_LIGHT.intensity.toFixed(2)}×, {DEFAULT_LIGHT.azimuth}°, {DEFAULT_LIGHT.elevation}° high.</div>
+          <div className="settings-row-desc">Default: {DEFAULT_LIGHT.intensity.toFixed(2)}× brightness, {DEFAULT_LIGHT.azimuth}° direction, {DEFAULT_LIGHT.elevation}° height.</div>
           <button
             type="button"
             className="settings-mini"
@@ -164,7 +164,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Plate style</div>
-            <div className="settings-row-desc">Drawn from your GTA V files on vehicles with a plate mesh</div>
+            <div className="settings-row-desc">Starting GTA V license plate background and font on vehicles with a plate mesh (requires GTA V Legacy)</div>
           </div>
           <Select value={String(plate.style)} onValueChange={(value) => updatePlate({ style: Number(value) })}>
             <SelectTrigger className="settings-select" aria-label="Default plate style"><SelectValue /></SelectTrigger>
@@ -178,7 +178,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Plate text</div>
-            <div className="settings-row-desc">Up to {PLATE_MAX_LENGTH} characters, A-Z, 0-9 and spaces. Editing a plate in a workspace overrides this there.</div>
+            <div className="settings-row-desc">Up to {PLATE_MAX_LENGTH} characters (A–Z, 0–9, and spaces). Leave blank for an empty plate; editing a plate in a workspace overrides this there.</div>
           </div>
           <input
             className="settings-input settings-mono-input"
@@ -193,7 +193,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
         </div>
         <SliderRow
           title="Front wheel angle"
-          desc="Starting steering for vehicles whose handling.meta sets a steering lock, capped at that lock. Others stay straight."
+          desc="Starting turn angle for front wheels on vehicles whose handling.meta defines a steering lock. Vehicles without one stay straight."
           min={-STEERING_DEFAULT_LIMIT}
           max={STEERING_DEFAULT_LIMIT}
           step={0.5}
@@ -202,7 +202,7 @@ export default function StudioDefaultsSettings({ value, onChange }) {
           onChange={(steeringAngle) => onChange({ steeringAngle: normalizeSteeringDefault(steeringAngle) })}
         />
         <div className="settings-hotkey-foot">
-          <div className="settings-row-desc">Built in: plate {DEFAULT_PLATE.style} · {DEFAULT_PLATE.text}, wheels straight.</div>
+          <div className="settings-row-desc">Default: plate {DEFAULT_PLATE.style} · {DEFAULT_PLATE.text}, wheels straight.</div>
           <button type="button" className="settings-mini" onClick={() => onChange({ licensePlate: { ...DEFAULT_PLATE }, steeringAngle: 0 })}>
             Restore vehicle defaults
           </button>

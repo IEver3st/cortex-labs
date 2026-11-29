@@ -363,7 +363,7 @@ public static partial class Program
         RpfFile rpf;
         try
         {
-            var gta = AutoDetectGtaFolder();
+            var gta = ResolveGtaFolder();
             if (gta != null)
             {
                 try { EnsureGtaArchiveKeys(gta); } catch (Exception ex) { Console.Error.WriteLine($"[engine-audio] keys: {ex.Message}"); }

@@ -76,7 +76,8 @@ import { normalizeRecordingSize, planRecordingFrames } from "../lib/viewer-recor
 import { normalizeModelRotation, orientModel } from "../lib/model-orientation.js";
 import { isYtdTexturePath, resolveYtdTexturePath } from "../lib/ytd-texture.js";
 import { createPlateOverlay, findPlateMeshes } from "../lib/license-plate-overlay.js";
-import { buildPlateImage } from "../lib/license-plate-assets.js";
+import { buildPlateImage, resetPlateAssetsCache } from "../lib/license-plate-assets.js";
+import { subscribeGtaFolderChanged } from "../lib/gta-folder.js";
 import { anyLightOn, classifyLightMesh, inferSirenPacking, summarizeVehicleLights } from "../lib/emergency-lights.js";
 import { stabilizeObjectForWorld } from "../lib/model-normalization.js";
 import { createViewerStage } from "../lib/viewer-stage.js";
@@ -2443,6 +2444,11 @@ function ViewerComponent({
   const plateText = licensePlate?.text;
   const plateImagePath = licensePlate?.image?.path || "";
   const plateImageStamp = licensePlate?.image?.stamp ?? 0;
+  const [plateGtaRev, setPlateGtaRev] = useState(0);
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    resetPlateAssetsCache();
+    setPlateGtaRev((value) => value + 1);
+  }), []);
   useEffect(() => {
     if (!sceneReady) return undefined;
     let overlay = plateOverlayRef.current;
@@ -2475,7 +2481,7 @@ function ViewerComponent({
     return () => {
       cancelled = true;
     };
-  }, [plateStyle, plateText, plateImagePath, plateImageStamp, modelVersion, sceneReady]);
+  }, [plateStyle, plateText, plateImagePath, plateImageStamp, modelVersion, sceneReady, plateGtaRev]);
 
   useEffect(() => {
     const { key } = lightsRef.current;

@@ -4,7 +4,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ImagePlus, Shuffle } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { FileCard, SelectField } from "./workspace/parts";
-import { loadPlateAssets } from "../lib/license-plate-assets.js";
+import { loadPlateAssets, resetPlateAssetsCache } from "../lib/license-plate-assets.js";
+import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../lib/gta-folder.js";
 import {
   PLATE_IMAGE_EXTENSIONS,
   PLATE_MAX_LENGTH,
@@ -29,6 +30,12 @@ export default function VehiclePlatePanel({ plate, onChange, status, isTauriRunt
   const [loadError, setLoadError] = useState("");
   const [dropped, setDropped] = useState(false);
   const [pickError, setPickError] = useState("");
+  const [gtaRev, setGtaRev] = useState(0);
+
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    resetPlateAssetsCache();
+    setGtaRev((value) => value + 1);
+  }), []);
 
   useEffect(() => {
     if (!isTauriRuntime) return undefined;
@@ -37,7 +44,7 @@ export default function VehiclePlatePanel({ plate, onChange, status, isTauriRunt
       .then(({ definitions }) => { if (!cancelled) { setStyles(definitions.plates); setLoadError(""); } })
       .catch((error) => { if (!cancelled) setLoadError(String(error?.message || error)); });
     return () => { cancelled = true; };
-  }, [isTauriRuntime]);
+  }, [isTauriRuntime, gtaRev]);
 
   const text = plate?.text ?? "";
   const style = plate?.style ?? 0;
@@ -136,7 +143,19 @@ export default function VehiclePlatePanel({ plate, onChange, status, isTauriRunt
           {dropped ? "Plates only take A-Z, 0-9 and spaces." : "Up to 8 characters. Shorter text is centred, as in game."}
         </span>
       </div>
-      {error ? <p className="vl-muted vl-plate-error" role="status">{error}</p> : null}
+      {error ? (
+        <p className="vl-muted vl-plate-error" role="status">
+          {error}
+          {isTauriRuntime && isGtaFolderError(error) ? (
+            <>
+              {" "}
+              <button type="button" className="lv-link" onClick={() => openGtaFolderDialog()}>
+                Select GTA V folder
+              </button>
+            </>
+          ) : null}
+        </p>
+      ) : null}
     </section>
   );
 }

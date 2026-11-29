@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, FileUp, Film, Move3d, RefreshCw, Search, X } from "lucide-react";
 import { CUSTOM_POSE, MAX_HELD_PROPS, PED_POSES, PROP_ATTACH_BONES } from "../../lib/ped-pose";
+import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../../lib/gta-folder";
+import { clearAllGameFileCaches } from "./ped-files";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { DropButton, FileCard, splitPath } from "../workspace/parts";
 import { EupStep } from "./EupSourcePanel";
@@ -26,7 +28,12 @@ function formatDuration(seconds) {
 function useGameSearch(search, enabled) {
   const [query, setQuery] = useState("");
   const [state, setState] = useState({ status: "idle", results: [], total: 0, error: "" });
+  const [gtaRev, setGtaRev] = useState(0);
   const runRef = useRef(0);
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    clearAllGameFileCaches();
+    setGtaRev((value) => value + 1);
+  }), []);
   useEffect(() => {
     const text = query.trim().toLowerCase();
     if (!enabled || !text) {
@@ -47,7 +54,7 @@ function useGameSearch(search, enabled) {
       );
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, enabled, search]);
+  }, [query, enabled, search, gtaRev]);
   return { query, setQuery, ...state };
 }
 
@@ -72,7 +79,15 @@ export function SearchBox({ label, placeholder, search, onPick, disabled }) {
       {status === "searching" ? (
         <p className="lv-slot-note is-busy" role="status">{SLOW_SEARCH_NOTE}</p>
       ) : status === "error" ? (
-        <p className="lv-slot-note is-error" role="alert"><span className="lv-dot" aria-hidden="true" />{error}</p>
+        <p className="lv-slot-note is-error" role="alert">
+          <span className="lv-dot" aria-hidden="true" />
+          <span>{error}</span>
+          {!disabled && isGtaFolderError(error) ? (
+            <button type="button" className="lv-link eup-note-action" onClick={() => openGtaFolderDialog()}>
+              Select GTA V folder
+            </button>
+          ) : null}
+        </p>
       ) : status === "ready" && results.length === 0 ? (
         <p className="lv-slot-note">Nothing in the game files matches “{query.trim()}”.</p>
       ) : null}

@@ -4,7 +4,17 @@ All notable changes to Cortex Studio are documented here.
 
 ---
 
-## [Unreleased]
+## [6.5.1] - 2026-11-29
+
+Guided GTA V Legacy folder selection with broader automatic install detection across FiveM, Steam, Epic Games, and Rockstar Games Launcher, plus clearer, self-explanatory Settings copy across every section.
+
+### Added
+
+- **GTA V Legacy folder selector & expanded auto-detection** — Added a guided **GTA V location** dialog accessible from **Settings → System → GTA V** and directly from **Select GTA V folder** links next to game-file errors across EUP Studio, Photo Mode, and Vehicle license plates. Users can choose their GTA V Legacy folder or pick `GTA5.exe` directly, see quick instructions for Steam, Epic Games, and Rockstar Games Launcher, and get clear validation feedback (including one-click fixes when picking a subfolder, parent folder, or FiveM folder, and explicit guidance if GTA V Enhanced is selected). Auto-detection now also reads FiveM's `CitizenFX.ini` (`IVPath`), Epic Games Launcher manifests, 64-bit Rockstar registry keys, Windows Uninstall entries, and common Epic/custom drive folders, and immediately reloads open workspaces when the location changes.
+
+### Changed
+
+- **Clearer, self-explanatory Settings copy** — Rewrote vague labels, descriptions, tooltips, and status messages across every Settings section (System, Viewer, Studio, Appearance, Watermark, Shortcuts, Cortex account, Privacy, and About) so each control explains what it changes, which workspaces it affects, and what stays untouched; added missing descriptions on sliders and colour pickers, renamed ambiguous options (such as **Template export format**, **Overwrite existing files**, **Auto-load EUP textures**, and **Windows / macOS dots** window controls) while preserving old search aliases, and unified British English spelling across Watermark and the Settings guide.
 
 ---
 

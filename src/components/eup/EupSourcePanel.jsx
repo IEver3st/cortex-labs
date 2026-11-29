@@ -1,6 +1,7 @@
 import { memo, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Files, Folder, RefreshCw, UserRound, X } from "lucide-react";
 import { SKIN_TONES, baseName } from "../../lib/eup";
+import { isGtaFolderError, openGtaFolderDialog } from "../../lib/gta-folder";
 import { Toggle } from "../ui/toggle";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { DropButton, SelectField, splitPath } from "../workspace/parts";
@@ -261,6 +262,11 @@ function EupSourcePanel({
           <p className="lv-slot-note is-error" role="alert">
             <span className="lv-dot" aria-hidden="true" />
             <span>{baseError}</span>
+            {isTauriRuntime && isGtaFolderError(baseError) ? (
+              <button type="button" className="lv-link eup-note-action" onClick={() => openGtaFolderDialog()}>
+                Select GTA V folder
+              </button>
+            ) : null}
             <button type="button" className="lv-link eup-note-action" onClick={onRetryBase}>Retry</button>
           </p>
         ) : null}

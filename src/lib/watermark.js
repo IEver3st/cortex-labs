@@ -98,12 +98,12 @@ export const WATERMARK_PRESETS = [
   {
     id: "plate",
     label: "Studio plate",
-    description: "Small label on a solid plate.",
+    description: "Compact label on a solid background plate.",
     patch: { font: "Segoe UI Variable Display", weight: 600, italic: false, uppercase: false, letterSpacing: 0, size: 2.2, style: "plate", opacity: 0.92, position: "bottom-left", margin: 2.5, rotation: 0 },
   },
   {
     id: "stamp",
-    label: "Center stamp",
+    label: "Centre stamp",
     description: "Large outlined mark across the middle.",
     patch: { font: "Barlow Condensed", weight: 800, italic: true, uppercase: true, letterSpacing: 6, size: 11, style: "outline", opacity: 0.32, position: "center", margin: 3, rotation: -14 },
   },
@@ -116,14 +116,14 @@ export const WATERMARK_PRESETS = [
   {
     id: "logo",
     label: "Logo corner",
-    description: "Your imported logo, small and crisp.",
+    description: "Your imported logo placed neatly in a corner.",
     patch: { kind: "image", style: "plain", imageSize: 9, opacity: 0.9, position: "bottom-right", margin: 3, rotation: 0 },
     needsImage: true,
   },
   {
     id: "lockup",
     label: "Logo + name",
-    description: "Logo beside your name on a plate.",
+    description: "Your logo beside your text on a solid background plate.",
     patch: { kind: "both", font: "Segoe UI Variable Display", weight: 600, italic: false, uppercase: false, letterSpacing: 0, size: 2.4, style: "plate", opacity: 0.92, position: "bottom-right", margin: 2.5, rotation: 0 },
     needsImage: true,
   },

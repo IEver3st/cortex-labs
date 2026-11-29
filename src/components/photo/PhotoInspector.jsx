@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Bookmark, Camera, Check, ChevronDown, Copy, FileUp, Film, Pause, Play, Search, Square, Trash2 } from "lucide-react";
 import { CLOTHING_PRESETS, bodyPresetsFor } from "../../lib/eup.js";
+import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../../lib/gta-folder.js";
 import { buildVehiclePaint } from "../../lib/vehicle-paint.js";
 import { analyzeClipMotion, formatClipCritiqueMarkdown } from "../../lib/anim-critique.js";
 import { listYcdFileClips } from "../eup/ped-files.js";
@@ -37,10 +38,21 @@ function errorText(error) {
 }
 
 function Note({ tone = "idle", children }) {
+  const showLocate = tone === "error" && typeof children === "string" && isGtaFolderError(children);
   return (
     <p className={`lv-slot-note is-${tone}`}>
       <span className="lv-dot" aria-hidden="true" />
-      <span>{tone === "error" && typeof children === "string" ? <ErrorText error={children} /> : children}</span>
+      <span>
+        {tone === "error" && typeof children === "string" ? <ErrorText error={children} /> : children}
+        {showLocate ? (
+          <>
+            {" "}
+            <button type="button" className="lv-link" onClick={() => openGtaFolderDialog()}>
+              Select GTA V folder
+            </button>
+          </>
+        ) : null}
+      </span>
     </p>
   );
 }
@@ -92,7 +104,10 @@ function CustomPose({ ped, desktop, onChange }) {
   const [query, setQuery] = useState(ped.dict || "");
   const [dicts, setDicts] = useState({ status: "idle", list: [], error: "" });
   const [clips, setClips] = useState({ key: "", status: "idle", list: [], error: "" });
+  const [gtaRev, setGtaRev] = useState(0);
   const trimmed = query.trim().toLowerCase();
+
+  useEffect(() => subscribeGtaFolderChanged(() => setGtaRev((value) => value + 1)), []);
 
   useEffect(() => {
     setSource(ped.ycdPath ? "file" : "game");
@@ -119,7 +134,7 @@ function CustomPose({ ped, desktop, onChange }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [desktop, ped.dict, source, trimmed]);
+  }, [desktop, ped.dict, source, trimmed, gtaRev]);
 
   const listKey = source === "file" ? (ped.ycdPath ? `file:${ped.ycdPath}` : "") : (ped.dict ? `game:${ped.dict}` : "");
   useEffect(() => {
@@ -143,7 +158,7 @@ function CustomPose({ ped, desktop, onChange }) {
     return () => {
       cancelled = true;
     };
-  }, [desktop, listKey, ped.dict, ped.ycdPath, source]);
+  }, [desktop, listKey, ped.dict, ped.ycdPath, source, gtaRev]);
 
   const pickYcd = async () => {
     if (!desktop) return;

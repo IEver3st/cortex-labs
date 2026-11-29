@@ -15,6 +15,12 @@ const FONT_TEXTURE = "vehicle_generic_plate_font";
 let assetsPromise = null;
 const decoded = new Map();
 
+/** Clears cached game plate textures and definitions after the GTA V folder changes. */
+export function resetPlateAssetsCache() {
+  assetsPromise = null;
+  decoded.clear();
+}
+
 /** Resolves { definitions, texturePaths } or rejects with the bridge's error. */
 export function loadPlateAssets(invoke) {
   if (!assetsPromise) {
