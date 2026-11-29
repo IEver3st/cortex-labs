@@ -87,11 +87,13 @@ export default function WatermarkSettings({ value, onChange }) {
   const usesImage = cfg.kind !== "text";
   const isTiled = cfg.position === "tiled";
 
-  let statusText = "Off. Captures are saved without a watermark.";
+  let statusText = "Off — exported captures are saved without a watermark.";
   if (cfg.enabled && content.isEmpty) {
-    statusText = cfg.kind === "text" ? "On, but the text is empty, so nothing is added." : "On, but no logo is imported yet, so nothing is added.";
+    statusText = cfg.kind === "text"
+      ? "On, but the text is empty — enter text below to stamp captures."
+      : "On, but no logo is imported yet — import an image below to stamp captures.";
   } else if (cfg.enabled) {
-    statusText = "On. Added to every preview capture.";
+    statusText = "On — stamped on every exported photo, angle capture, and saved view.";
   }
 
   return (
@@ -157,14 +159,14 @@ export default function WatermarkSettings({ value, onChange }) {
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Stamp captures</div>
-            <div className="settings-row-desc">Add the watermark to photos, saved views, captured angles and render shots. Textures, templates, videos, EUP thumbnails and Prop Studio image exports stay unmarked.</div>
+            <div className="settings-row-desc">Automatically add this watermark to exported photos, saved views, angle captures, and render shots. Textures, templates, videos, EUP thumbnails, and Prop Studio icons stay unmarked.</div>
           </div>
           <Toggle checked={cfg.enabled} onChange={(enabled) => update({ enabled })} ariaLabel="Stamp captures with the watermark" />
         </div>
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Content</div>
-            <div className="settings-row-desc">Text, your own logo, or both side by side</div>
+            <div className="settings-row-desc">Use text, an imported logo image, or both side by side</div>
           </div>
           <Segmented label="Watermark content" options={WATERMARK_KINDS} value={cfg.kind} onChange={(kind) => update({ kind })} />
         </div>
@@ -172,7 +174,7 @@ export default function WatermarkSettings({ value, onChange }) {
           <div className="settings-row">
             <div className="settings-row-label">
               <div className="settings-row-title">Text</div>
-              <div className="settings-row-desc">Your name, studio, or a copyright line</div>
+              <div className="settings-row-desc">Your name, brand, or copyright line</div>
             </div>
             <input
               className="settings-input"
@@ -189,7 +191,7 @@ export default function WatermarkSettings({ value, onChange }) {
             <div className="settings-row settings-wm-logo-row">
               <div className="settings-row-label">
                 <div className="settings-row-title">Logo</div>
-                <div className="settings-row-desc">PNG, WebP, SVG, or JPEG. Transparent PNGs look cleanest. A copy is kept in your settings; the original file is not changed.</div>
+                <div className="settings-row-desc">PNG, WebP, SVG, or JPEG (transparent PNGs look cleanest). A resized copy is stored in your settings; your original file is never modified.</div>
               </div>
               <div className="settings-wm-logo">
                 {cfg.image ? (
@@ -244,15 +246,15 @@ export default function WatermarkSettings({ value, onChange }) {
             ) : null}
             <div className="settings-row">
               <div className="settings-row-label">
-                <div className="settings-row-title">Match watermark color</div>
-                <div className="settings-row-desc">Fill the logo with the watermark color, for one-color marks</div>
+                <div className="settings-row-title">Match watermark colour</div>
+                <div className="settings-row-desc">Tint a single-colour logo with your watermark colour</div>
               </div>
-              <Toggle checked={cfg.imageTint} onChange={(imageTint) => update({ imageTint })} ariaLabel="Fill the logo with the watermark color" />
+              <Toggle checked={cfg.imageTint} onChange={(imageTint) => update({ imageTint })} ariaLabel="Tint the logo with the watermark colour" />
             </div>
             {cfg.kind === "image" ? (
               <SliderRow
                 title="Logo size"
-                desc="Height as a share of the image's short side"
+                desc="Height relative to the image's shorter side, so it scales consistently from thumbnails to 4K"
                 min={2}
                 max={40}
                 step={0.5}
@@ -271,6 +273,7 @@ export default function WatermarkSettings({ value, onChange }) {
           <div className="settings-row">
             <div className="settings-row-label">
               <div className="settings-row-title">Font</div>
+              <div className="settings-row-desc">Typeface used for watermark text</div>
             </div>
             <Select value={cfg.font} onValueChange={(font) => update({ font })}>
               <SelectTrigger className="settings-select" aria-label="Watermark font"><SelectValue /></SelectTrigger>
@@ -284,13 +287,14 @@ export default function WatermarkSettings({ value, onChange }) {
           <div className="settings-row">
             <div className="settings-row-label">
               <div className="settings-row-title">Weight</div>
+              <div className="settings-row-desc">Thickness of the watermark text</div>
             </div>
             <Segmented label="Font weight" options={WATERMARK_WEIGHTS} value={cfg.weight} onChange={(weight) => update({ weight })} />
           </div>
           <div className="settings-row">
             <div className="settings-row-label">
               <div className="settings-row-title">Italic</div>
-              {fontMeta?.italicOnly ? <div className="settings-row-desc">{fontMeta.label} is italic only</div> : null}
+              <div className="settings-row-desc">{fontMeta?.italicOnly ? `${fontMeta.label} only supports italic` : "Slant the watermark text"}</div>
             </div>
             <Toggle
               checked={cfg.italic || Boolean(fontMeta?.italicOnly)}
@@ -302,13 +306,13 @@ export default function WatermarkSettings({ value, onChange }) {
           <div className="settings-row">
             <div className="settings-row-label">
               <div className="settings-row-title">Capitals</div>
-              <div className="settings-row-desc">Set the text in uppercase</div>
+              <div className="settings-row-desc">Convert watermark text to uppercase</div>
             </div>
             <Toggle checked={cfg.uppercase} onChange={(uppercase) => update({ uppercase })} ariaLabel="Uppercase watermark text" />
           </div>
           <SliderRow
             title="Size"
-            desc="Type height as a share of the image's short side"
+            desc="Text height relative to the image's shorter side, so it scales consistently across resolutions"
             min={0.5}
             max={20}
             step={0.1}
@@ -318,6 +322,7 @@ export default function WatermarkSettings({ value, onChange }) {
           />
           <SliderRow
             title="Letter spacing"
+            desc="Extra horizontal space between characters"
             min={0}
             max={30}
             step={1}
@@ -333,20 +338,28 @@ export default function WatermarkSettings({ value, onChange }) {
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Finish</div>
-            <div className="settings-row-desc">Shadow and plate keep marks readable on busy scenes</div>
+            <div className="settings-row-desc">Plain mark, drop shadow, outline, or solid background plate to stay legible on busy scenes</div>
           </div>
           <Segmented label="Watermark finish" options={WATERMARK_STYLES} value={cfg.style} onChange={(style) => update({ style })} />
         </div>
         <div className="settings-color-grid settings-wm-colors">
           <ColorField
-            label={usesText ? "Color" : "Tint color"}
+            label={usesText ? "Colour" : "Tint colour"}
+            desc={
+              usesText && usesImage
+                ? "Text colour, and logo tint when Match watermark colour is on"
+                : usesText
+                  ? "Colour of the watermark text"
+                  : "Used when Match watermark colour is turned on"
+            }
             value={typeof raw.color === "string" ? raw.color : cfg.color}
             onChange={(color) => update({ color })}
             onReset={() => update({ color: DEFAULT_WATERMARK.color })}
           />
           {cfg.style === "plate" ? (
             <ColorField
-              label="Plate color"
+              label="Plate colour"
+              desc="Background colour of the solid plate behind the watermark"
               value={typeof raw.plateColor === "string" ? raw.plateColor : cfg.plateColor}
               onChange={(plateColor) => update({ plateColor })}
               onReset={() => update({ plateColor: DEFAULT_WATERMARK.plateColor })}
@@ -355,6 +368,7 @@ export default function WatermarkSettings({ value, onChange }) {
         </div>
         <SliderRow
           title="Opacity"
+          desc="Transparency of the watermark (5% faint to 100% solid)"
           min={0.05}
           max={1}
           step={0.01}
@@ -369,7 +383,7 @@ export default function WatermarkSettings({ value, onChange }) {
         <div className="settings-row">
           <div className="settings-row-label">
             <div className="settings-row-title">Position</div>
-            <div className="settings-row-desc">Anchor to an edge or corner, or tile it across the image</div>
+            <div className="settings-row-desc">Pin to a corner, edge, or the centre on the grid, or choose Tile to repeat across the image</div>
           </div>
           <div className="settings-wm-placement">
             <div className="settings-wm-grid" role="radiogroup" aria-label="Watermark anchor">
@@ -401,6 +415,7 @@ export default function WatermarkSettings({ value, onChange }) {
         {isTiled ? (
           <SliderRow
             title="Tile spacing"
+            desc="Gap between repeated watermark stamps across the image"
             min={20}
             max={400}
             step={5}
@@ -411,7 +426,7 @@ export default function WatermarkSettings({ value, onChange }) {
         ) : (
           <SliderRow
             title="Edge margin"
-            desc="Distance from the edge as a share of the short side"
+            desc="Padding from the image edge, scaled to the image's shorter side"
             min={0}
             max={20}
             step={0.5}
@@ -422,6 +437,7 @@ export default function WatermarkSettings({ value, onChange }) {
         )}
         <SliderRow
           title="Rotation"
+          desc="Tilt angle in degrees (−180° to 180°)"
           min={-180}
           max={180}
           step={1}

@@ -20,6 +20,7 @@ mod els_scope;
 mod engine_sounds;
 mod fivem_kvs;
 mod forge;
+mod gta_folder;
 mod juno;
 mod lens_write;
 mod livery_write;
@@ -933,6 +934,7 @@ struct BridgeProcess {
     responses: mpsc::Receiver<std::io::Result<String>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     next_id: u64,
+    gta_folder: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -965,11 +967,14 @@ struct OneShotHandle {
 }
 
 impl BridgeProcess {
-    fn spawn(app: &tauri::AppHandle) -> Result<Self, String> {
+    fn spawn(app: &tauri::AppHandle, gta_folder: Option<PathBuf>) -> Result<Self, String> {
         let exe = ensure_codewalker_bridge(app)?;
         let mut command = Command::new(&exe);
+        command.arg("--serve");
+        if let Some(folder) = &gta_folder {
+            command.arg("--gta-folder").arg(folder);
+        }
         command
-            .arg("--serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1026,6 +1031,7 @@ impl BridgeProcess {
             responses,
             stderr_tail,
             next_id: 0,
+            gta_folder,
         })
     }
 
@@ -1234,14 +1240,18 @@ fn bridge_call(
         return Err(BridgeError::Unavailable(BRIDGE_CLOSING.to_string()));
     }
 
-    if guard.as_ref().is_some_and(|process| !process.is_alive()) {
+    let desired_gta = gta_folder::effective_bridge_gta_folder(app);
+    if guard
+        .as_ref()
+        .is_some_and(|process| !process.is_alive() || process.gta_folder != desired_gta)
+    {
         if let Some(dead) = guard.take() {
             retire_serve_process(&state, dead);
         }
     }
 
     if guard.is_none() {
-        let process = BridgeProcess::spawn(app).map_err(BridgeError::Unavailable)?;
+        let process = BridgeProcess::spawn(app, desired_gta).map_err(BridgeError::Unavailable)?;
         lock_ignoring_poison(&state.control).serve_child = Some(Arc::clone(&process.child));
         if closing() {
             // Exit raced the spawn and could not see this child.
@@ -1354,6 +1364,38 @@ fn shutdown_bridge(app: &tauri::AppHandle) {
         Err(TryLockError::WouldBlock) => None,
     };
     if let Some(process) = idle {
+        retire_serve_process(&state, process);
+    }
+}
+
+/// Drops an idle serve-mode bridge when its GTA V folder no longer matches the
+/// active setting so the next request spawns cleanly with the updated location.
+/// If a request is currently running, `bridge_call` recycles the process on the
+/// next call without blocking `set_gta_folder`.
+pub(crate) fn retire_bridge_if_gta_changed(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<BridgeState>() else {
+        return;
+    };
+    let desired = gta_folder::effective_bridge_gta_folder(app);
+    let stale = match state.process.try_lock() {
+        Ok(mut guard) => {
+            if guard.as_ref().is_some_and(|p| p.gta_folder != desired) {
+                guard.take()
+            } else {
+                None
+            }
+        }
+        Err(TryLockError::Poisoned(poisoned)) => {
+            let mut guard = poisoned.into_inner();
+            if guard.as_ref().is_some_and(|p| p.gta_folder != desired) {
+                guard.take()
+            } else {
+                None
+            }
+        }
+        Err(TryLockError::WouldBlock) => None,
+    };
+    if let Some(process) = stale {
         retire_serve_process(&state, process);
     }
 }
@@ -1768,7 +1810,11 @@ fn run_bridge_one_shot(
         .arg("--input")
         .arg(input)
         .arg("--output")
-        .arg(out_mesh)
+        .arg(out_mesh);
+    if let Some(folder) = gta_folder::effective_bridge_gta_folder(app) {
+        command.arg("--gta-folder").arg(folder);
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -4487,7 +4533,9 @@ pub fn run() {
             decode_pdn,
             submit_bug_report,
             bug_report_status,
-            cancel_bridge_request
+            cancel_bridge_request,
+            gta_folder::get_gta_folder_status,
+            gta_folder::set_gta_folder
         ])
         .setup(|app| {
             // On Windows, "Open With" passes the file path as a CLI argument.

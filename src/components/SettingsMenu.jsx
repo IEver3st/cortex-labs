@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Search, X, Settings, Car, AlertTriangle, Monitor, Keyboard, Palette, Info, RefreshCw, RotateCcw, Download, CheckCircle2, AlertCircle, Loader, Stamp, Bug, Lightbulb, Sparkles, Aperture, UserRound, ShieldCheck } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { invoke } from "@tauri-apps/api/core";
 import { exists as fsExists } from "@tauri-apps/plugin-fs";
 import HotkeyInput from "./HotkeyInput";
 import WatermarkSettings from "./WatermarkSettings";
@@ -54,6 +55,13 @@ import {
 } from "../lib/capture-settings";
 import { PREVIEW_DETAIL_LEVELS, normalizePreviewDetail } from "../lib/preview-detail";
 import { OUTPUT_PRESETS, normalizeOutputPreset } from "../lib/photo-mode";
+import {
+  describeGtaFolderStatus,
+  fetchGtaFolderStatus,
+  openGtaFolderDialog,
+  subscribeGtaFolderChanged,
+  updateGtaFolder,
+} from "../lib/gta-folder";
 
 
 const HOME_SORT_OPTIONS = [
@@ -150,37 +158,37 @@ const SETTINGS_SECTION_GROUPS = [
       {
         id: "general",
         label: "System",
-        description: "Interface scaling and core behaviour.",
+        description: "Interface scaling, GTA V location, folders, and capture defaults.",
         icon: Monitor,
-        keywords: ["UI scale", "Interface size>UI scale", "Zoom>UI scale", "Show projects", "Home>Show projects", "Default order", "Sort>Default order", "Confirm before deleting", "Reopen tabs on launch", "Restore>Reopen tabs on launch", "Session>Reopen tabs on launch", "Capture folder", "Screenshots>Capture folder", "Variant and template folder", "Export folder>Variant and template folder", "Auto template format", "PSD>Auto template format", "PNG>Auto template format", "Replace existing files", "Overwrite>Replace existing files", "Capture size", "Resolution>Capture size", "4K>Capture size", "Capture angles", "Capture framing", "Zoom>Capture framing", "Photo Mode size", "Reset all settings"],
+        keywords: ["UI scale", "Interface size>UI scale", "Zoom>UI scale", "Show projects", "Home>Show projects", "Default order", "Sort>Default order", "Confirm before deleting", "Reopen tabs on launch", "Restore>Reopen tabs on launch", "Session>Reopen tabs on launch", "GTA V", "GTA V folder", "GTA V location>GTA V folder", "Game files>GTA V folder", "GTA5.exe>GTA V folder", "Ped assets>GTA V folder", "Capture folder", "Screenshots>Capture folder", "Variant and template folder", "Export folder>Variant and template folder", "Template export format", "Auto template format>Template export format", "PSD>Template export format", "PNG>Template export format", "Overwrite existing files", "Replace existing files>Overwrite existing files", "Capture size", "Resolution>Capture size", "4K>Capture size", "Capture angles", "Capture framing", "Zoom>Capture framing", "Photo Mode size", "Reset all settings"],
       },
       {
         id: "viewer",
         label: "Viewer",
-        description: "Interaction and rendering defaults.",
+        description: "Workspace defaults, camera zoom, sharpness, and 3D effects.",
         icon: Car,
-        keywords: ["Start in exterior only", "Load EUP textures", "Standard model warning", "_hi>Standard model warning", "Camera presets in the panel", "Variant Builder layers at the bottom", "Layers>Variant Builder layers at the bottom", "Preview detail", "Performance>Preview detail", "Resolution>Preview detail", "Sharp>Preview detail", "Zoom toward cursor", "Scroll>Zoom toward cursor", "Render effects", "3D grid", "Ground shadows", "Ambient occlusion"],
+        keywords: ["Start in exterior only", "Auto-load EUP textures", "Load EUP textures>Auto-load EUP textures", "Standard model warning", "_hi>Standard model warning", "Camera presets in the panel", "Variant Builder layers at the bottom", "Layers>Variant Builder layers at the bottom", "Preview detail", "Performance>Preview detail", "Resolution>Preview detail", "Sharp>Preview detail", "Zoom toward cursor", "Scroll>Zoom toward cursor", "Render effects", "3D grid", "Ground shadows", "Ambient occlusion"],
       },
       {
         id: "studio",
         label: "Studio",
-        description: "Showroom, lighting, plate, and steering that new work starts with.",
+        description: "Starting showroom, lighting, license plate, and wheel angle for new workspaces.",
         icon: Aperture,
-        keywords: ["Showroom", "Open in", "Light from", "Spotlight", "Floor reflections", "Light beam", "Floor", "Rim light", "Dark room", "Light intensity", "Light direction", "Light height", "Plate style", "Plate text", "Front wheel angle", "Steering>Front wheel angle"],
+        keywords: ["Showroom", "Open in", "Workbench>Open in", "Light from", "Spotlight", "Floor reflections", "Light beam", "Floor", "Rim light", "Dark room", "Light intensity", "Light direction", "Light height", "Plate style", "License plate>Plate style", "Number plate>Plate style", "Plate text", "Front wheel angle", "Steering>Front wheel angle"],
       },
       {
         id: "appearance",
         label: "Appearance",
-        description: "Theme, window chrome, and studio colours.",
+        description: "Theme, palette, window buttons, motion, and starting colours.",
         icon: Palette,
-        keywords: ["Colour scheme", "Color scheme>Colour scheme", "Theme>Colour scheme", "Dark mode>Colour scheme", "Light mode>Colour scheme", "Studio palette", "Preset>Studio palette", "3D stage", "Showroom tone>3D stage", "Light showroom>3D stage", "Window controls", "Reduce motion", "Animations>Reduce motion", "Show shortcut keys", "Keycaps>Show shortcut keys", "Starting colours", "Starting colors>Starting colours", "Base body>Starting colours", "Base background>Starting colours", "Auto template fill>Starting colours", "Auto template background>Starting colours"],
+        keywords: ["Colour scheme", "Color scheme>Colour scheme", "Theme>Colour scheme", "Dark mode>Colour scheme", "Light mode>Colour scheme", "Studio palette", "Preset>Studio palette", "3D stage", "Showroom tone", "Light showroom>Showroom tone", "Window controls", "macOS>Window controls", "Traffic lights>Window controls", "Elegant>Window controls", "Standard>Window controls", "Reduce motion", "Animations>Reduce motion", "Show shortcut keys", "Keycaps>Show shortcut keys", "Starting colours", "Starting colors>Starting colours", "Base body>Starting colours", "Base background>Starting colours", "Auto template fill>Starting colours", "Auto template background>Starting colours"],
       },
       {
         id: "watermark",
         label: "Watermark",
-        description: "Stamp captures with your text or logo.",
+        description: "Stamp exported captures with your text or logo.",
         icon: Stamp,
-        keywords: ["Stamp captures", "Presets", "Content", "Text", "Logo", "Logo size", "Match watermark colour", "Match watermark color>Match watermark colour", "Font", "Weight", "Italic", "Capitals", "Letter spacing", "Finish", "Opacity", "Size", "Rotation", "Placement", "Position", "Edge margin", "Tile spacing"],
+        keywords: ["Stamp captures", "Presets", "Content", "Text", "Logo", "Logo size", "Match watermark colour", "Match watermark color>Match watermark colour", "Font", "Weight", "Italic", "Capitals", "Letter spacing", "Finish", "Colour>Style", "Color>Style", "Tint colour>Style", "Tint color>Style", "Plate colour>Style", "Plate color>Style", "Opacity", "Size", "Rotation", "Placement", "Position", "Edge margin", "Tile spacing"],
       },
     ],
   },
@@ -191,7 +199,7 @@ const SETTINGS_SECTION_GROUPS = [
       {
         id: "hotkeys",
         label: "Shortcuts",
-        description: "Global keyboard configurations.",
+        description: "Keyboard shortcuts for tabs, camera views, and file actions.",
         icon: Keyboard,
         keywords: ["Keyboard", "Hotkeys", "Keybindings", ...Object.values(HOTKEY_LABELS)],
       },
@@ -204,9 +212,9 @@ const SETTINGS_SECTION_GROUPS = [
       {
         id: "account",
         label: "Cortex account",
-        description: "Optional. Sign in to use Juno in the Sirens editor.",
+        description: "Optional free account for Juno siren generation and Cortex Forge.",
         icon: UserRound,
-        keywords: ["Sign in>Not signed in", "Sign out", "Discord", "Juno", "Status>Juno", "Ready>Juno", "Plan>Monthly allowance", "This month>Monthly allowance", "Allowance>Monthly allowance", "Usage>Monthly allowance", "Used>Monthly allowance", "Resets>Monthly allowance", "Monthly allowance", "Sends>Juno", "Never sends>Juno", "Kept>Juno", "Retention>Juno", "Terms>Juno", "Data>Juno"],
+        keywords: ["Sign in>Not signed in", "Sign out", "Discord", "Forge>Not signed in", "Juno", "Status>Juno", "Ready>Juno", "Plan>Monthly allowance", "This month>Monthly allowance", "Allowance>Monthly allowance", "Usage>Monthly allowance", "Used>Monthly allowance", "Resets>Monthly allowance", "Monthly allowance", "Sends>Juno", "Never sends>Juno", "Kept>Juno", "Retention>Juno", "Terms>Juno", "Data>Juno"],
       },
     ],
   },
@@ -217,9 +225,9 @@ const SETTINGS_SECTION_GROUPS = [
       {
         id: "privacy",
         label: "Privacy",
-        description: "Anonymous usage stats and what they send.",
+        description: "Anonymous usage counts and what they send.",
         icon: ShieldCheck,
-        keywords: ["Usage stats>Share usage stats", "Share usage stats", "Analytics>Share usage stats", "Telemetry>Share usage stats", "Tracking>Share usage stats", "Usage ID", "New ID>Usage ID", "Privacy policy"],
+        keywords: ["Usage stats>Share usage stats", "Share usage stats", "Analytics>Share usage stats", "Telemetry>Share usage stats", "Tracking>Share usage stats", "Usage ID", "New ID>Usage ID", "Privacy policy>Usage stats"],
       },
       {
         id: "about",
@@ -259,7 +267,7 @@ function describeUpdateStatus(updater, autoCheckOn) {
     return {
       tone: "warn",
       Icon: AlertTriangle,
-      title: "Published feed is behind this build",
+      title: "Newer than the latest public release",
       desc: updater.statusNote || lastChecked,
       actionLabel: settledLabel,
     };
@@ -271,7 +279,7 @@ function describeUpdateStatus(updater, autoCheckOn) {
     tone: "idle",
     Icon: null,
     title: "Not checked yet",
-    desc: autoCheckOn ? null : "Automatic checks are off",
+    desc: autoCheckOn ? "Checks automatically every 30 minutes." : "Automatic update checks are turned off.",
     actionLabel: settledLabel,
   };
 }
@@ -306,6 +314,7 @@ function ThemeChoice({ option, selected, onSelect }) {
       type="button"
       className={`settings-theme-choice ${selected ? "is-selected" : ""}`}
       aria-pressed={selected}
+      title={option.description}
       onClick={() => onSelect(option.id)}
     >
       <span className={`settings-theme-preview is-${option.id}`} aria-hidden="true">
@@ -382,6 +391,8 @@ export default function SettingsMenu({
   const [activeSection, setActiveSection] = useState("general");
   const [confirmReset, setConfirmReset] = useState(false);
   const [previewFolderExists, setPreviewFolderExists] = useState(true);
+  const [gtaStatus, setGtaStatus] = useState(null);
+  const [gtaBusy, setGtaBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [query, setQuery] = useState("");
   const [uiScaleInput, setUiScaleInput] = useState(null);
@@ -678,6 +689,24 @@ export default function SettingsMenu({
   }, [draft.previewFolder, isTauriRuntime, open]);
 
   useEffect(() => {
+    if (!isTauriRuntime) return undefined;
+    const unsubscribe = subscribeGtaFolderChanged((next) => {
+      if (next) setGtaStatus(next);
+    });
+    if (!open) return unsubscribe;
+    let cancelled = false;
+    fetchGtaFolderStatus(invoke)
+      .then((next) => {
+        if (!cancelled) setGtaStatus(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [isTauriRuntime, open]);
+
+  useEffect(() => {
     const handleOpen = () => setOpen(true);
     const handleClose = () => closeSettings();
     const handleNav = (e) => {
@@ -746,7 +775,7 @@ export default function SettingsMenu({
   const handleSelectPreviewFolder = useCallback(async () => {
     if (!isTauriRuntime) return;
     try {
-      const selected = await openDialog({ directory: true, title: "Select Preview Export Folder" });
+      const selected = await openDialog({ directory: true, title: "Select Capture Folder" });
       if (typeof selected === "string") {
         setDraft((p) => ({ ...p, previewFolder: selected }));
       }
@@ -756,12 +785,30 @@ export default function SettingsMenu({
   const handleSelectVariantExportFolder = useCallback(async () => {
     if (!isTauriRuntime) return;
     try {
-      const selected = await openDialog({ directory: true, title: "Select Variant Export Folder" });
+      const selected = await openDialog({ directory: true, title: "Select Variant and Template Folder" });
       if (typeof selected === "string") {
         setDraft((p) => ({ ...p, variantExportFolder: selected }));
       }
     } catch {}
   }, [isTauriRuntime]);
+
+  const handleResetGtaFolder = useCallback(async () => {
+    if (!isTauriRuntime || gtaBusy) return;
+    setGtaBusy(true);
+    try {
+      const outcome = await updateGtaFolder(invoke, null);
+      if (outcome?.status) setGtaStatus(outcome.status);
+    } catch {
+      // Leave the current status visible; opening the dialog surfaces full diagnostics.
+    } finally {
+      setGtaBusy(false);
+    }
+  }, [isTauriRuntime, gtaBusy]);
+
+  const gtaInfo = useMemo(
+    () => describeGtaFolderStatus(gtaStatus, { isTauriRuntime }),
+    [gtaStatus, isTauriRuntime],
+  );
 
   const uiScaleValue = clampUiScale(uiScaleInput ?? draft.uiScale);
   const dialogTransition = { duration: prefersReducedMotion ? 0 : 0.18, ease: [0.2, 0.8, 0.2, 1] };
@@ -946,7 +993,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">UI scale</div>
-                                      <div className="settings-row-desc">Size of every panel, menu and label. Applies when you let go. Default 100%.</div>
+                                      <div className="settings-row-desc">Scales all panels, menus, and text (50%–140%). Applies when you release the slider. Default 100%.</div>
                                     </div>
                                     <div className="settings-slider-field">
                                       <input
@@ -973,7 +1020,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Show projects</div>
-                                      <div className="settings-row-desc">List saved projects on Home so you can pick up where you left off</div>
+                                      <div className="settings-row-desc">Show saved projects on the Home screen so you can pick up where you left off</div>
                                     </div>
                                     <Toggle
                                       checked={draft.showRecents !== false}
@@ -984,7 +1031,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Default order</div>
-                                      <div className="settings-row-desc">How the project list is sorted when Home opens</div>
+                                      <div className="settings-row-desc">How saved projects on Home are sorted when you open the app</div>
                                     </div>
                                     <div className="settings-seg" role="radiogroup" aria-label="Default project order">
                                       {HOME_SORT_OPTIONS.map(([value, label]) => (
@@ -1004,7 +1051,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Confirm before deleting</div>
-                                      <div className="settings-row-desc">Ask first when a project is deleted from Home. Files on disk are never touched.</div>
+                                      <div className="settings-row-desc">Ask before removing a saved project from Home. Your files on disk are never deleted.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.confirmProjectDelete !== false}
@@ -1015,7 +1062,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Reopen tabs on launch</div>
-                                      <div className="settings-row-desc">Bring back the tabs that were open when you last closed Cortex. Off starts on Home.</div>
+                                      <div className="settings-row-desc">Restore the tabs you had open when you last closed Cortex Studio. Turn off to always start on Home.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.reopenTabs !== false}
@@ -1026,12 +1073,94 @@ export default function SettingsMenu({
                                 </section>
 
                                   <section className="settings-panel">
+                                    <div className="settings-panel-title">GTA V</div>
+                                    <p className="settings-panel-description">
+                                      Used to load EUP base peds, game vehicles, props, animations, license plates, and shared textures. Cortex only reads this folder.
+                                    </p>
+                                    <div className="settings-row">
+                                      <div className="settings-row-label">
+                                        <div className="settings-row-title">GTA V folder</div>
+                                        {!isTauriRuntime ? (
+                                          <div className="settings-row-desc">Reading GTA V files requires the Cortex Studio desktop app.</div>
+                                        ) : gtaInfo.needsAction ? (
+                                          <div className={`settings-row-desc ${gtaInfo.path ? "settings-path" : ""}`.trim()} title={gtaInfo.path || undefined}>
+                                            {gtaInfo.path || "Not found automatically. Select your GTA V Legacy folder (contains GTA5.exe)."}
+                                          </div>
+                                        ) : (
+                                          <>
+                                            <div className="settings-row-desc settings-gta-state">
+                                              {gtaInfo.tone === "ok" ? <span className="settings-gta-dot" aria-hidden="true" /> : null}
+                                              <span>{gtaInfo.title}</span>
+                                            </div>
+                                            {gtaInfo.path ? (
+                                              <div className="settings-row-desc settings-path" title={gtaInfo.path}>
+                                                {gtaInfo.path}
+                                              </div>
+                                            ) : null}
+                                          </>
+                                        )}
+                                      </div>
+                                      {isTauriRuntime && gtaInfo.needsAction ? null : (
+                                        <div className="settings-row-actions">
+                                          <button
+                                            type="button"
+                                            className="settings-mini"
+                                            disabled={!isTauriRuntime || gtaStatus?.supported === false}
+                                            title={!isTauriRuntime ? "Choosing a GTA V folder requires the desktop app." : "Choose or inspect your GTA V Legacy folder"}
+                                            onClick={() => openGtaFolderDialog()}
+                                          >
+                                            {gtaInfo.path ? "Change…" : "Locate…"}
+                                          </button>
+                                          {gtaInfo.canReset ? (
+                                            <button
+                                              type="button"
+                                              className="settings-mini"
+                                              disabled={gtaBusy}
+                                              onClick={handleResetGtaFolder}
+                                            >
+                                              Reset to auto
+                                            </button>
+                                          ) : null}
+                                        </div>
+                                      )}
+                                    </div>
+                                    {isTauriRuntime && gtaInfo.needsAction ? (
+                                      <div className="settings-callout is-warning" role="alert">
+                                        <AlertTriangle className="settings-callout-icon" aria-hidden="true" />
+                                        <div className="settings-callout-copy">
+                                          <div className="settings-callout-title">{gtaInfo.title}</div>
+                                          <div className="settings-callout-text">{gtaInfo.description}</div>
+                                        </div>
+                                        <div className="settings-callout-actions">
+                                          <button
+                                            type="button"
+                                            className="cx-btn is-primary"
+                                            onClick={() => openGtaFolderDialog()}
+                                          >
+                                            Select GTA V folder…
+                                          </button>
+                                          {gtaInfo.canReset ? (
+                                            <button
+                                              type="button"
+                                              className="cx-btn is-quiet"
+                                              disabled={gtaBusy}
+                                              onClick={handleResetGtaFolder}
+                                            >
+                                              Reset to auto
+                                            </button>
+                                          ) : null}
+                                        </div>
+                                      </div>
+                                    ) : null}
+                                  </section>
+
+                                  <section className="settings-panel">
                                     <div className="settings-panel-title">Exports</div>
                                     <div className="settings-row">
                                       <div className="settings-row-label">
                                         <div className="settings-row-title">Capture folder</div>
                                         <div className={`settings-row-desc ${draft.previewFolder ? "settings-path" : ""}`.trim()}>
-                                          {draft.previewFolder || "Not set. You'll be asked where to save each capture."}
+                                          {draft.previewFolder || "Not set — you'll be asked where to save each capture."}
                                         </div>
                                       </div>
                                       {draft.previewFolder && !previewFolderExists ? null : (
@@ -1063,7 +1192,7 @@ export default function SettingsMenu({
                                           <div className="settings-callout-copy">
                                             <div className="settings-callout-title">Capture folder not found</div>
                                             <div className="settings-callout-text">
-                                              Captures can't be saved until you pick a folder that exists, or clear this to be asked each time.
+                                              This folder no longer exists. Choose a new folder, or clear this setting to be asked each time you save.
                                             </div>
                                           </div>
                                           <div className="settings-callout-actions">
@@ -1090,7 +1219,7 @@ export default function SettingsMenu({
                                       <div className="settings-row">
                                         <div className="settings-row-label">
                                           <div className="settings-row-title">Variant and template folder</div>
-                                          <div className={`settings-row-desc ${draft.variantExportFolder ? "settings-path" : ""}`.trim()}>{draft.variantExportFolder || "Not set. Variant Builder and Template Generator ask for a folder on each export."}</div>
+                                          <div className={`settings-row-desc ${draft.variantExportFolder ? "settings-path" : ""}`.trim()}>{draft.variantExportFolder || "Not set — Variant Builder and Template Generator will ask for a folder on each export."}</div>
                                         </div>
                                         <div className="settings-row-actions">
                                           <button
@@ -1116,10 +1245,10 @@ export default function SettingsMenu({
 
                                     <div className="settings-row">
                                       <div className="settings-row-label">
-                                        <div className="settings-row-title">Auto template format</div>
-                                        <div className="settings-row-desc">Files written when a template auto-saves</div>
+                                        <div className="settings-row-title">Template export format</div>
+                                        <div className="settings-row-desc">File format written by Template Generator when saving or auto-saving templates</div>
                                       </div>
-                                    <div className="settings-seg" role="radiogroup" aria-label="Auto template format">
+                                    <div className="settings-seg" role="radiogroup" aria-label="Template export format">
                                         <button
                                           type="button"
                                           role="radio"
@@ -1152,13 +1281,13 @@ export default function SettingsMenu({
 
                                     <div className="settings-row">
                                       <div className="settings-row-label">
-                                        <div className="settings-row-title">Replace existing files</div>
-                                        <div className="settings-row-desc">Skip the replace prompt for angle captures, variant exports, EUP shots and EUP thumbnails</div>
+                                        <div className="settings-row-title">Overwrite existing files</div>
+                                        <div className="settings-row-desc">Overwrite files with the same name without asking during angle captures, variant exports, EUP shots, and EUP thumbnails</div>
                                       </div>
                                       <Toggle
                                         checked={draft.replaceExports === true}
                                         onChange={(v) => setDraft((p) => ({ ...p, replaceExports: v }))}
-                                        ariaLabel="Replace existing files without asking"
+                                        ariaLabel="Overwrite existing files without asking"
                                       />
                                     </div>
                                   </section>
@@ -1168,7 +1297,7 @@ export default function SettingsMenu({
                                     <div className="settings-row">
                                       <div className="settings-row-label">
                                         <div className="settings-row-title">Capture size</div>
-                                        <div className="settings-row-desc">Size of angle captures and Save this view. Multi lineups always use Window.</div>
+                                        <div className="settings-row-desc">Resolution for multi-angle captures and Save this view. Window matches your current viewport; Multi lineups always use Window.</div>
                                       </div>
                                       <Select value={draft.captureSize} onValueChange={(value) => setDraft((p) => ({ ...p, captureSize: value }))}>
                                         <SelectTrigger className="settings-select" aria-label="Capture size"><SelectValue /></SelectTrigger>
@@ -1182,7 +1311,7 @@ export default function SettingsMenu({
                                     <div className="settings-row">
                                       <div className="settings-row-label">
                                         <div className="settings-row-title">Capture angles</div>
-                                        <div className="settings-row-desc">Angles that are on when a Vehicle or EUP workspace opens</div>
+                                        <div className="settings-row-desc">Camera angles pre-selected when you open a new Vehicle or EUP workspace</div>
                                       </div>
                                       <div className="settings-chips" role="group" aria-label="Default capture angles">
                                         {CAPTURE_ANGLES.map((angle) => {
@@ -1215,7 +1344,7 @@ export default function SettingsMenu({
                                     <div className="settings-row">
                                       <div className="settings-row-label">
                                         <div className="settings-row-title">Capture framing</div>
-                                        <div className="settings-row-desc">How tightly angle captures frame the vehicle when a workspace opens</div>
+                                        <div className="settings-row-desc">Starting zoom for multi-angle captures in new workspaces. Higher zooms closer; lower pulls back (default 1.00×).</div>
                                       </div>
                                       <div className="settings-slider-field">
                                         <input
@@ -1234,7 +1363,7 @@ export default function SettingsMenu({
                                     <div className="settings-row">
                                       <div className="settings-row-label">
                                         <div className="settings-row-title">Photo Mode size</div>
-                                        <div className="settings-row-desc">Output size a new Photo Mode scene starts with. Saved scenes keep their own.</div>
+                                        <div className="settings-row-desc">Starting canvas resolution for new Photo Mode scenes. Saved scenes keep their own size.</div>
                                       </div>
                                       <Select value={draft.photoOutput} onValueChange={(value) => setDraft((p) => ({ ...p, photoOutput: value }))}>
                                         <SelectTrigger className="settings-select" aria-label="Photo Mode output size"><SelectValue /></SelectTrigger>
@@ -1254,8 +1383,8 @@ export default function SettingsMenu({
                                       <div className="settings-row-title">Reset all settings</div>
                                       <div className="settings-row-desc">
                                         {confirmReset
-                                          ? "Every setting and shortcut in every section goes back to its default."
-                                          : "Projects and files on disk stay as they are."}
+                                          ? "Confirm reset? Every setting and keyboard shortcut across all sections will return to its default."
+                                          : "Restore every setting and keyboard shortcut to its default. Saved projects, your GTA V location, and files on disk are not touched."}
                                       </div>
                                     </div>
                                     {confirmReset ? (
@@ -1290,7 +1419,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Start in exterior only</div>
-                                      <div className="settings-row-desc">New Vehicle workspaces open with interior, glass and wheels hidden. The camera deck toggles it per workspace.</div>
+                                      <div className="settings-row-desc">Open new Vehicle workspaces with the interior, glass, and wheels hidden. You can still toggle this on the camera bar per workspace.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.liveryExteriorOnly === true}
@@ -1300,19 +1429,19 @@ export default function SettingsMenu({
                                   </div>
                                   <div className="settings-row">
                                     <div className="settings-row-label">
-                                      <div className="settings-row-title">Load EUP textures</div>
-                                      <div className="settings-row-desc">Picking a clothing model in EUP also loads the texture dictionary beside it (its _diff_ .ytd). A texture you choose yourself is never replaced.</div>
+                                      <div className="settings-row-title">Auto-load EUP textures</div>
+                                      <div className="settings-row-desc">When you open a clothing model in EUP mode, automatically load the matching _diff_ .ytd texture beside it. Textures you pick yourself are never overwritten.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.eupAutoTextures !== false}
                                       onChange={(v) => setDraft((p) => ({ ...p, eupAutoTextures: v }))}
-                                      ariaLabel="Load a clothing model's own textures in EUP"
+                                      ariaLabel="Auto-load a clothing model's own textures in EUP"
                                     />
                                   </div>
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Standard model warning</div>
-                                      <div className="settings-row-desc">Opening a vehicle .yft that isn't the _hi model says so, and offers the _hi model when it is in the same folder.</div>
+                                      <div className="settings-row-desc">Warn when you open a standard vehicle .yft instead of its _hi.yft, and offer to switch if the _hi file is in the same folder. Up close, GTA V renders the _hi model.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.warnStandardModel !== false}
@@ -1323,7 +1452,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Camera presets in the panel</div>
-                                      <div className="settings-row-desc">Move the camera presets to the side panel. Rotate buttons stay on the bottom bar.</div>
+                                      <div className="settings-row-desc">Move the Front, Rear, Side, 3/4, and Top camera buttons into the side panel in Vehicle, EUP, Multi, and Sirens. Axis rotation buttons stay on the bottom bar.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.cameraControlsInPanel}
@@ -1334,7 +1463,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Variant Builder layers at the bottom</div>
-                                      <div className="settings-row-desc">The older Variant Builder layout, with layers under the viewer instead of on the right</div>
+                                      <div className="settings-row-desc">Place the Variant Builder layers panel below the 3D viewport instead of on the right</div>
                                     </div>
                                     <Toggle
                                       checked={draft.legacyLayersLayout}
@@ -1349,7 +1478,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Preview detail</div>
-                                      <div className="settings-row-desc">Sharpness of 3D viewers on scaled and high-DPI screens. Performance keeps orbiting smooth; Sharp uses more GPU.</div>
+                                      <div className="settings-row-desc">3D rendering sharpness on high-DPI or scaled displays. Performance keeps orbiting smoother; Sharp renders finer edges using more GPU.</div>
                                     </div>
                                     <div className="settings-seg" role="radiogroup" aria-label="Preview detail">
                                       {PREVIEW_DETAIL_LEVELS.map((level) => (
@@ -1369,7 +1498,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Zoom toward cursor</div>
-                                      <div className="settings-row-desc">Scrolling zooms toward the point under the mouse instead of the centre of the view</div>
+                                      <div className="settings-row-desc">Scroll-wheel zoom moves toward the point under your mouse cursor instead of the centre of the viewport</div>
                                     </div>
                                     <Toggle
                                       checked={draft.zoomToCursor === true}
@@ -1382,12 +1511,12 @@ export default function SettingsMenu({
                                 <section className="settings-panel">
                                   <div className="settings-panel-title">Render effects</div>
                                   <p className="settings-panel-description">
-                                    Shared by Vehicle, EUP, Multi and Sirens; other workspaces keep their own.
+                                    Shared across Vehicle, EUP, Multi, and Sirens tabs. EUP Studio, Prop Studio, and Photo Mode save their own effects per workspace.
                                   </p>
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">3D grid</div>
-                                      <div className="settings-row-desc">Display the ground grid on the workbench</div>
+                                      <div className="settings-row-desc">Show the floor reference grid on the workbench (hidden in Showroom)</div>
                                     </div>
                                     <Toggle
                                       checked={draft.showGrid}
@@ -1398,7 +1527,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Ground shadows</div>
-                                      <div className="settings-row-desc">Project a floor shadow under the vehicle on the workbench. The showroom always has shadows.</div>
+                                      <div className="settings-row-desc">Cast a floor shadow under the model on the workbench. Showroom always includes shadows.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.showShadows}
@@ -1409,7 +1538,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Ambient occlusion</div>
-                                      <div className="settings-row-desc">Darkens creases, panel gaps and wheel wells. Uses more GPU while orbiting.</div>
+                                      <div className="settings-row-desc">Add soft contact shading in creases, panel gaps, and wheel wells. Uses more GPU while orbiting.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.ambientOcclusion}
@@ -1433,7 +1562,7 @@ export default function SettingsMenu({
                                           <div className="settings-row-title">{HOTKEY_LABELS[action]}</div>
                                           {duplicateHotkeys[action] ? (
                                             <div className="settings-row-desc">
-                                              Also used by {duplicateHotkeys[action].map((other) => HOTKEY_LABELS[other]).join(", ")}
+                                              Also assigned to {duplicateHotkeys[action].map((other) => HOTKEY_LABELS[other]).join(", ")}
                                             </div>
                                           ) : null}
                                         </div>
@@ -1449,12 +1578,12 @@ export default function SettingsMenu({
                                           <AlertTriangle className="settings-callout-icon" aria-hidden="true" />
                                           <div className="settings-callout-copy">
                                             <div className="settings-callout-title">
-                                              {formatHotkey(pendingConflict.hotkey)} already runs {HOTKEY_LABELS[pendingConflict.other]}
+                                              {formatHotkey(pendingConflict.hotkey)} is already assigned to {HOTKEY_LABELS[pendingConflict.other]}
                                             </div>
                                             <div className="settings-callout-text">
                                               {hotkeysDraft[action]?.key
-                                                ? `Swap gives ${HOTKEY_LABELS[pendingConflict.other]} ${formatHotkey(hotkeysDraft[action])}. Cancel keeps both as they are.`
-                                                : `Swap moves it here and leaves ${HOTKEY_LABELS[pendingConflict.other]} without a shortcut.`}
+                                                ? `Swap gives ${HOTKEY_LABELS[pendingConflict.other]} ${formatHotkey(hotkeysDraft[action])} and assigns ${formatHotkey(pendingConflict.hotkey)} here.`
+                                                : `Swap moves ${formatHotkey(pendingConflict.hotkey)} here and clears the shortcut from ${HOTKEY_LABELS[pendingConflict.other]}.`}
                                             </div>
                                           </div>
                                           <div className="settings-callout-actions">
@@ -1471,7 +1600,7 @@ export default function SettingsMenu({
                                   </section>
                                 ))}
                                 <div className="settings-hotkey-foot">
-                                  <div className="settings-row-desc">Click a binding, then press the new key combination.</div>
+                                  <div className="settings-row-desc">Click any shortcut box, then press a new key combination. Press Esc to cancel, or hover and click × to clear it.</div>
                                   <button type="button" className="settings-mini" onClick={resetAllHotkeys}>
                                     Restore default shortcuts
                                   </button>
@@ -1501,7 +1630,7 @@ export default function SettingsMenu({
                                     <div>
                                       <div className="settings-panel-title">Studio palette</div>
                                       <p className="settings-panel-description">
-                                        Recolour the full workbench while preserving your selected light or dark mode.
+                                        Choose a colour palette for the entire interface. Every palette supports both Light and Dark mode.
                                       </p>
                                     </div>
                                     <span className="settings-panel-count">{THEME_PRESETS.length} presets</span>
@@ -1525,7 +1654,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Showroom tone</div>
-                                      <div className="settings-row-desc">The showroom's floor and backdrop in Vehicle, Multi, EUP and Prop Studio. Photo Mode keeps its own scene.</div>
+                                      <div className="settings-row-desc">Choose whether the showroom floor and backdrop follow your theme or stay fixed in Dark or Light. Photo Mode keeps its own scene.</div>
                                     </div>
                                     <div className="settings-seg" role="radiogroup" aria-label="Showroom tone">
                                       {[
@@ -1553,7 +1682,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Window controls</div>
-                                      <div className="settings-row-desc">Style of minimise, maximise and close</div>
+                                      <div className="settings-row-desc">Button style for minimise, maximise, and close in the top-right corner</div>
                                     </div>
                                     <div className="settings-seg" role="radiogroup" aria-label="Window controls">
                                       <button
@@ -1563,7 +1692,7 @@ export default function SettingsMenu({
                                         className={`settings-seg-btn ${draft.windowControlsStyle !== "mac" ? "is-on" : ""}`}
                                         onClick={() => setDraft((p) => ({ ...p, windowControlsStyle: "windows" }))}
                                       >
-                                        Standard
+                                        Windows
                                       </button>
                                       <button
                                         type="button"
@@ -1572,7 +1701,7 @@ export default function SettingsMenu({
                                         className={`settings-seg-btn ${draft.windowControlsStyle === "mac" ? "is-on" : ""}`}
                                         onClick={() => setDraft((p) => ({ ...p, windowControlsStyle: "mac" }))}
                                       >
-                                        Elegant
+                                        macOS dots
                                       </button>
                                     </div>
                                   </div>
@@ -1583,7 +1712,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Reduce motion</div>
-                                      <div className="settings-row-desc">Turn off interface animations, or follow your Windows setting</div>
+                                      <div className="settings-row-desc">Disable interface animations and camera glides, or follow your Windows setting</div>
                                     </div>
                                     <div className="settings-seg" role="radiogroup" aria-label="Reduce motion">
                                       {[
@@ -1606,7 +1735,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Show shortcut keys</div>
-                                      <div className="settings-row-desc">Display keycaps next to actions on Home, menus, and workspaces. Shortcuts keep working either way.</div>
+                                      <div className="settings-row-desc">Show keyboard shortcut badges next to actions on Home, menus, and toolbars. Shortcuts still work when hidden.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.showKeycaps !== false}
@@ -1619,29 +1748,33 @@ export default function SettingsMenu({
                                 <section className="settings-panel">
                                   <div className="settings-panel-title">Starting colours</div>
                                   <p className="settings-panel-description">
-                                    Used by new viewers and generated templates.
+                                    Default colours used when opening new viewers or building UV templates.
                                   </p>
                                    <div className="settings-color-grid">
                                     <ColorField
                                       label="Base body"
+                                      desc="Default paint colour on unpainted models"
                                       value={draft.bodyColor}
                                       onChange={(value) => setDraft((p) => ({ ...p, bodyColor: value }))}
                                       onReset={() => setDraft((p) => ({ ...p, bodyColor: BUILT_IN_DEFAULTS.bodyColor }))}
                                     />
                                     <ColorField
                                       label="Base background"
+                                      desc="Workbench viewport background outside Showroom"
                                       value={draft.backgroundColor}
                                       onChange={(value) => setDraft((p) => ({ ...p, backgroundColor: value }))}
                                       onReset={() => setDraft((p) => ({ ...p, backgroundColor: BUILT_IN_DEFAULTS.backgroundColor }))}
                                     />
                                     <ColorField
                                       label="Auto template fill"
+                                      desc="Fill colour for UV mesh islands in Template Generator"
                                       value={draft.autoTemplateColor}
                                       onChange={(value) => setDraft((p) => ({ ...p, autoTemplateColor: value }))}
                                       onReset={() => setDraft((p) => ({ ...p, autoTemplateColor: BUILT_IN_DEFAULTS.autoTemplateColor }))}
                                     />
                                     <ColorField
                                       label="Auto template background"
+                                      desc="Canvas colour behind UV islands in Template Generator"
                                       value={draft.autoTemplateBackgroundColor}
                                       onChange={(value) => setDraft((p) => ({ ...p, autoTemplateBackgroundColor: value }))}
                                       onReset={() =>
@@ -1682,7 +1815,7 @@ export default function SettingsMenu({
                                   <img src={cortexLogo} alt="" className="settings-about-logo" draggable={false} />
                                   <div className="settings-about-copy">
                                     <h3 className="settings-about-product cx-display" id="settings-about-product">Cortex Studio</h3>
-                                    <p>Windows-first livery development for GTA V and FiveM, from source asset to verified export.</p>
+                                    <p>Windows-first vehicle, EUP, prop, and audio studio for GTA V and FiveM.</p>
                                   </div>
                                   <div className="settings-about-version-block">
                                     <span>Installed version</span>
@@ -1829,7 +1962,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Check automatically</div>
-                                      <div className="settings-row-desc">Every 30 minutes. New versions download in the background.</div>
+                                      <div className="settings-row-desc">Check for new versions every 30 minutes and download updates in the background</div>
                                     </div>
                                     <Toggle
                                       checked={draft.autoCheckUpdates !== false}
@@ -1845,7 +1978,7 @@ export default function SettingsMenu({
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Changelog</div>
                                       <div className="settings-row-desc">
-                                        Every release on one timeline.{hasNotesForAppVersion() && !hasSeenWhatsNew() ? " This version has notes you haven't read." : ""}
+                                        View every release and what changed on one timeline.{hasNotesForAppVersion() && !hasSeenWhatsNew() ? " This version has notes you haven't read." : ""}
                                       </div>
                                     </div>
                                     <button
@@ -1863,7 +1996,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Show after updates</div>
-                                      <div className="settings-row-desc">Open the changelog once after Cortex Studio updates</div>
+                                      <div className="settings-row-desc">Automatically open What's New once after Cortex Studio installs an update</div>
                                     </div>
                                     <Toggle
                                       checked={draft.showWhatsNewOnUpdate !== false}
@@ -1878,7 +2011,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Send feedback</div>
-                                      <div className="settings-row-desc">Goes straight to the Cortex Labs issue tracker.</div>
+                                      <div className="settings-row-desc">Submit a bug report or feature request directly to the Cortex Labs issue tracker</div>
                                     </div>
                                     <div className="settings-row-actions">
                                       <button
@@ -1902,7 +2035,7 @@ export default function SettingsMenu({
                                   <div className="settings-row">
                                     <div className="settings-row-label">
                                       <div className="settings-row-title">Attach console logs by default</div>
-                                      <div className="settings-row-desc">Pre-select recent app logs on bug reports. You can still turn it off per report.</div>
+                                      <div className="settings-row-desc">Pre-check recent app diagnostic logs on bug reports. You can still uncheck this before sending.</div>
                                     </div>
                                     <Toggle
                                       checked={draft.feedbackIncludeLogs === true}

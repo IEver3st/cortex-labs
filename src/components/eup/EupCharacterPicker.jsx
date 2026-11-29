@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { FileText, Files, Folder, RefreshCw, Search, Shirt } from "lucide-react";
 import { baseName } from "../../lib/eup";
+import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../../lib/gta-folder";
+import { clearAllGameFileCaches } from "./ped-files";
 import { DropButton, splitPath } from "../workspace/parts";
 
 const SEARCH_DEBOUNCE_MS = 220;
@@ -34,7 +36,12 @@ function modeOf(model, gender) {
 function PedSearch({ searchPeds, current, onPick, disabled }) {
   const [query, setQuery] = useState("");
   const [state, setState] = useState({ status: "idle", results: [], total: 0, error: "" });
+  const [gtaRev, setGtaRev] = useState(0);
   const runRef = useRef(0);
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    clearAllGameFileCaches();
+    setGtaRev((value) => value + 1);
+  }), []);
   useEffect(() => {
     const text = query.trim().toLowerCase();
     if (disabled || !text) {
@@ -55,7 +62,7 @@ function PedSearch({ searchPeds, current, onPick, disabled }) {
       );
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, disabled, searchPeds]);
+  }, [query, disabled, searchPeds, gtaRev]);
 
   return (
     <div className="eup-anim-search">
@@ -76,7 +83,15 @@ function PedSearch({ searchPeds, current, onPick, disabled }) {
       {state.status === "searching" ? (
         <p className="lv-slot-note is-busy" role="status">Searching the game files. The first search indexes them and can take a minute.</p>
       ) : state.status === "error" ? (
-        <p className="lv-slot-note is-error" role="alert"><span className="lv-dot" aria-hidden="true" />{state.error}</p>
+        <p className="lv-slot-note is-error" role="alert">
+          <span className="lv-dot" aria-hidden="true" />
+          <span>{state.error}</span>
+          {!disabled && isGtaFolderError(state.error) ? (
+            <button type="button" className="lv-link eup-note-action" onClick={() => openGtaFolderDialog()}>
+              Select GTA V folder
+            </button>
+          ) : null}
+        </p>
       ) : state.status === "ready" && state.results.length === 0 ? (
         <p className="lv-slot-note">No ped in the game files matches “{query.trim()}”.</p>
       ) : null}
@@ -143,7 +158,14 @@ function CharacterStatus({ model, character, onRetry, onPickFolder, onRemove, on
             <button type="button" className="lv-link eup-note-action" onClick={onRemove}>Remove</button>
           </>
         ) : (
-          <button type="button" className="lv-link eup-note-action" onClick={onRetry}>Retry</button>
+          <>
+            {isGtaFolderError(character.error) ? (
+              <button type="button" className="lv-link eup-note-action" onClick={() => openGtaFolderDialog()}>
+                Select GTA V folder
+              </button>
+            ) : null}
+            <button type="button" className="lv-link eup-note-action" onClick={onRetry}>Retry</button>
+          </>
         )}
       </p>
     );

@@ -35,7 +35,8 @@ import { openFolderPath } from "../lib/open-folder";
 import { applyWatermarkToPngBytes } from "../lib/watermark.js";
 import { trackUsage } from "../lib/usage";
 import { normalizeShowroomSubject } from "../lib/studio-defaults.js";
-import { buildPlateImage } from "../lib/license-plate-assets.js";
+import { buildPlateImage, resetPlateAssetsCache } from "../lib/license-plate-assets.js";
+import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../lib/gta-folder.js";
 import { resolveModSelection } from "../lib/vehicle-modkits.js";
 import {
   PHOTO_OBJECT_LIMIT,
@@ -664,6 +665,22 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
     setReloadToken((token) => token + 1);
   }, []);
 
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    resetPlateAssetsCache();
+    let changed = false;
+    for (const entry of runtimeRef.current.values()) {
+      if (entry.applied?.plate) {
+        entry.applied.plate = "";
+        changed = true;
+      }
+      if (!entry.controller) {
+        entry.key = "";
+        changed = true;
+      }
+    }
+    if (changed) setReloadToken((token) => token + 1);
+  }), []);
+
   /* ── Camera ── */
   const handleCameraChange = useCallback(() => {
     if (!cameraSettledRef.current) return;
@@ -1052,7 +1069,19 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
                         <X aria-hidden="true" />
                       </button>
                     </span>
-                    {state?.status === "error" && isSelected ? <p className="pm-row-error">{state.error}</p> : null}
+                    {state?.status === "error" && isSelected ? (
+                      <p className="pm-row-error">
+                        {state.error}
+                        {isTauriRuntime && isGtaFolderError(state.error) ? (
+                          <>
+                            {" "}
+                            <button type="button" className="lv-link" onClick={() => openGtaFolderDialog()}>
+                              Select GTA V folder
+                            </button>
+                          </>
+                        ) : null}
+                      </p>
+                    ) : null}
                   </li>
                 );
               })}

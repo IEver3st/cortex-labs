@@ -1,0 +1,310 @@
+/* Locate GTA V dialog (GtaFolderDialog): follows the shared Cortex dialog
+   grammar (--cx-raised, display-caps title, hairline boundaries, --u scaling). */
+
+.gta-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 9200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(20 * var(--u));
+  background: rgba(8, 9, 11, 0.6);
+}
+
+.gta-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(calc(540 * var(--u)), 100%);
+  max-height: calc(100% - calc(8 * var(--u)));
+  border: 1px solid var(--mg-border);
+  border-radius: calc(8 * var(--u));
+  background: var(--cx-raised);
+  box-shadow: var(--cx-shadow-pop);
+  color: var(--mg-fg);
+  outline: none;
+  animation: gta-in 160ms var(--cx-ease);
+}
+
+.gta-dialog:focus-visible {
+  box-shadow: var(--cx-focus), var(--cx-shadow-pop);
+}
+
+@keyframes gta-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.gta-head {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(12 * var(--u));
+  padding: calc(20 * var(--u)) calc(16 * var(--u)) calc(14 * var(--u)) calc(22 * var(--u));
+  border-bottom: 1px solid var(--cx-rule);
+}
+
+.gta-head-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.gta-title {
+  margin: 0;
+  font-size: var(--cx-fs-display-md);
+  line-height: 1;
+}
+
+.gta-lead {
+  margin: calc(8 * var(--u)) 0 0;
+  font-size: var(--cx-fs-body);
+  line-height: 1.5;
+  color: var(--mg-muted);
+}
+
+.gta-code {
+  font-family: var(--font-hud);
+  font-size: var(--cx-fs-meta);
+  color: var(--mg-fg);
+}
+
+.gta-body {
+  display: grid;
+  gap: calc(14 * var(--u));
+  padding: calc(16 * var(--u)) calc(22 * var(--u)) calc(18 * var(--u));
+  overflow-y: auto;
+}
+
+/* ── Current status strip ── */
+.gta-status {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(10 * var(--u));
+  padding: calc(12 * var(--u)) calc(14 * var(--u));
+  border: 1px solid var(--mg-border);
+  border-radius: calc(6 * var(--u));
+  background: var(--mg-input-bg);
+}
+
+.gta-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  margin-top: calc(5.5 * var(--u));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--mg-muted) 65%, transparent);
+}
+
+.gta-status.is-ok .gta-dot {
+  background: var(--cx-confirm);
+}
+
+.gta-status.is-warn .gta-dot {
+  background: var(--cx-caution);
+}
+
+.gta-status.is-error .gta-dot {
+  background: var(--mg-destructive);
+}
+
+.gta-status-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: calc(4 * var(--u));
+}
+
+.gta-status-title {
+  font-size: var(--cx-fs-row);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--mg-fg);
+}
+
+.gta-status-desc {
+  margin: 0;
+  font-size: var(--cx-fs-body);
+  line-height: 1.45;
+  color: var(--mg-muted);
+}
+
+.gta-path {
+  font-family: var(--font-hud);
+  font-size: var(--cx-fs-meta);
+  line-height: 1.45;
+  color: var(--mg-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ── Validation callout ── */
+.gta-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(10 * var(--u));
+  padding: calc(11 * var(--u)) calc(13 * var(--u));
+  border: 1px solid color-mix(in srgb, var(--cx-caution) 45%, transparent);
+  border-radius: calc(6 * var(--u));
+  background: color-mix(in srgb, var(--cx-caution) 9%, transparent);
+}
+
+.gta-callout.is-error {
+  border-color: color-mix(in srgb, var(--mg-destructive) 45%, transparent);
+  background: color-mix(in srgb, var(--mg-destructive) 9%, transparent);
+}
+
+.gta-callout-icon {
+  flex-shrink: 0;
+  width: calc(16 * var(--u));
+  height: calc(16 * var(--u));
+  margin-top: calc(1 * var(--u));
+  color: var(--cx-caution);
+}
+
+.gta-callout.is-error .gta-callout-icon {
+  color: var(--mg-destructive);
+}
+
+.gta-callout-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: calc(8 * var(--u));
+}
+
+.gta-callout-text {
+  margin: 0;
+  font-size: var(--cx-fs-body);
+  line-height: 1.45;
+  color: var(--mg-fg);
+}
+
+.gta-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8 * var(--u));
+  padding-top: calc(6 * var(--u));
+  border-top: 1px solid var(--cx-rule);
+}
+
+.gta-btn-sm {
+  height: calc(28 * var(--u));
+  padding: 0 calc(11 * var(--u));
+}
+
+/* ── Picker actions ── */
+.gta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8 * var(--u));
+}
+
+.gta-actions .cx-btn svg {
+  width: calc(14 * var(--u));
+  height: calc(14 * var(--u));
+  flex-shrink: 0;
+}
+
+.gta-spin {
+  animation: gta-spin 900ms linear infinite;
+}
+
+@keyframes gta-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── Launcher guide ── */
+.gta-help {
+  display: grid;
+  gap: calc(8 * var(--u));
+  padding-top: calc(14 * var(--u));
+  border-top: 1px solid var(--cx-rule);
+}
+
+.gta-tips {
+  display: grid;
+  gap: calc(6 * var(--u));
+  margin: 0;
+}
+
+.gta-tip {
+  display: grid;
+  grid-template-columns: calc(88 * var(--u)) minmax(0, 1fr);
+  gap: calc(10 * var(--u));
+  align-items: baseline;
+  font-size: var(--cx-fs-body);
+  line-height: 1.45;
+}
+
+.gta-tip dt {
+  font-weight: 600;
+  color: var(--mg-fg);
+}
+
+.gta-tip dd {
+  margin: 0;
+  color: var(--mg-muted);
+  overflow-wrap: anywhere;
+}
+
+.gta-note {
+  margin: calc(4 * var(--u)) 0 0;
+  font-size: var(--cx-fs-body);
+  line-height: 1.45;
+  color: var(--mg-muted);
+}
+
+.gta-note strong {
+  font-weight: 600;
+  color: var(--mg-fg);
+}
+
+/* ── Footer ── */
+.gta-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(10 * var(--u));
+  padding: calc(12 * var(--u)) calc(16 * var(--u)) calc(12 * var(--u)) calc(22 * var(--u));
+  border-top: 1px solid var(--cx-rule);
+}
+
+.gta-reset {
+  margin-left: calc(-10 * var(--u));
+}
+
+.gta-foot-right {
+  display: flex;
+  gap: calc(8 * var(--u));
+  margin-left: auto;
+}
+
+@media (max-width: 520px) {
+  .gta-tip {
+    grid-template-columns: 1fr;
+    gap: calc(2 * var(--u));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gta-dialog,
+  .gta-spin {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .gta-dialog,
+  .gta-status,
+  .gta-callout {
+    border-color: CanvasText;
+  }
+  .gta-dot {
+    background: CanvasText;
+  }
+}

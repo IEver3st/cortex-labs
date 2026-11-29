@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { formatHotkey, hotkeyProblem, parseKeyEvent } from "../lib/hotkeys";
 
 const PROBLEM_TEXT = {
-  needsModifier: "Add a modifier",
-  needsCtrlOrAlt: "Add Ctrl or Alt",
-  reserved: "Pick another key",
+  needsModifier: "Include Ctrl or Alt",
+  needsCtrlOrAlt: "Include Ctrl or Alt",
+  reserved: "Key reserved — pick another",
 };
 
 // `pending` is a captured key the parent hasn't applied yet (a conflict it is
@@ -115,7 +115,8 @@ export default function HotkeyInput({ value, pending = null, onChange, onClear }
           type="button"
           className="hotkey-clear"
           onClick={handleClear}
-          aria-label="Clear hotkey"
+          aria-label="Clear shortcut"
+          title="Clear shortcut"
         >
           &times;
         </button>

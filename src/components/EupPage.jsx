@@ -106,6 +106,7 @@ import { usePackProject } from "./eup/usePackProject";
 import { normalizePackProject, slotOrderKey } from "../lib/clothing-pack.js";
 import { hairSquash, hatFlatten, previewHairCrush } from "../lib/clothing-properties.js";
 import {
+  clearAllGameFileCaches,
   exportYtd,
   forgetPedGameFiles,
   getPedListing,
@@ -115,6 +116,7 @@ import {
   searchGameProps,
   searchPeds,
 } from "./eup/ped-files";
+import { subscribeGtaFolderChanged } from "../lib/gta-folder";
 import {
   CUSTOM_POSE,
   MAX_HELD_PROPS,
@@ -1643,6 +1645,12 @@ export default function EupPage({
     for (const item of Object.values(figuresRef.current)) if (item.present) forgetPedGameFiles(item.ped);
     setBaseRetry((value) => value + 1);
   }, []);
+
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    clearAllGameFileCaches();
+    setBaseRetry((value) => value + 1);
+    setDescribeRetry((prev) => ({ a: prev.a + 1, b: prev.b + 1 }));
+  }), []);
 
   // Retry, or "read them again", on the edited character's custom ped. A
   // character that had nothing on stage is framed once it loads.

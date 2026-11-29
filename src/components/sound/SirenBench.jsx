@@ -28,6 +28,7 @@ import {
 import { HOTKEY_ACTIONS } from "../../lib/hotkeys";
 import { useWorkspaceHotkeys } from "../../lib/use-workspace-hotkeys";
 import { openFolderPath } from "../../lib/open-folder";
+import { subscribeGtaFolderChanged, updateGtaFolder } from "../../lib/gta-folder.js";
 import { SirenAudio } from "../../lib/siren-audio.js";
 import { sharedAudioContext } from "../../lib/engine-audio.js";
 import { parseWav } from "../../lib/engine-grains.js";
@@ -820,11 +821,7 @@ export default function SirenBench({ workspaceState, onStateChange, onRenameTab,
     addFiles(paths);
   }, [addFiles]);
 
-  const pickGtaFolder = useCallback(async () => {
-    const path = await open({ multiple: false, directory: true, title: "Choose your GTA V folder (the one with the game's .exe)", defaultPath: settingsRef.current.gtaFolder || undefined }).catch(() => null);
-    if (typeof path !== "string") return;
-    pickedThisSession.add(path);
-    setSettings((prev) => ({ ...prev, gtaFolder: path }));
+  const rescanResidentPacks = useCallback(async (gtaPath) => {
     previewsRef.current.clear();
     const targets = library.filter((entry) => (entry.sirens || []).some((source) => source.kind === "resident"));
     if (!targets.length) return;
@@ -832,7 +829,7 @@ export default function SirenBench({ workspaceState, onStateChange, onRenameTab,
     let found = 0;
     for (const entry of targets) {
       try {
-        const updated = await invoke("engine_sounds_siren_rescan", { id: entry.id, gtaFolder: path });
+        const updated = await invoke("engine_sounds_siren_rescan", { id: entry.id, gtaFolder: gtaPath || null });
         setLibrary((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         found += (updated.sirens || []).reduce((sum, source) => sum + (source.tones || []).length, 0);
       } catch (error) {
@@ -842,6 +839,27 @@ export default function SirenBench({ workspaceState, onStateChange, onRenameTab,
     setRescanning(false);
     flash(found ? `Found ${found} changed ${found === 1 ? "tone" : "tones"} in your RESIDENT.rpf packs` : "No changed tones found");
   }, [flash, library, pushAlert, setLibrary]);
+
+  const pickGtaFolder = useCallback(async () => {
+    const path = await open({ multiple: false, directory: true, title: "Choose your GTA V folder (the one with the game's .exe)", defaultPath: settingsRef.current.gtaFolder || undefined }).catch(() => null);
+    if (typeof path !== "string") return;
+    pickedThisSession.add(path);
+    setSettings((prev) => ({ ...prev, gtaFolder: path }));
+    // If this is a valid GTA V Legacy install, share it with EUP, vehicles, and plates too.
+    // GTA V Enhanced folders are kept locally here for RESIDENT.rpf siren comparison.
+    updateGtaFolder(invoke, path).catch(() => {});
+    await rescanResidentPacks(path);
+  }, [rescanResidentPacks]);
+
+  useEffect(() => {
+    if (!desktop) return undefined;
+    return subscribeGtaFolderChanged((status) => {
+      const next = status?.activePath || "";
+      if (!next || next === settingsRef.current.gtaFolder) return;
+      setSettings((prev) => ({ ...prev, gtaFolder: next }));
+      void rescanResidentPacks(next);
+    });
+  }, [desktop, rescanResidentPacks]);
 
   const removeEntry = useCallback((id) => {
     setConfirmRemove("");

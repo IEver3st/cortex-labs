@@ -30,6 +30,7 @@ import { normalizeTextureMode } from "./lib/workspace-state";
 import { subscribeUnsavedChanges, unsavedChangeKeys } from "./lib/unsaved-changes";
 import { clearSession } from "./lib/prefs";
 import UnsavedChangesDialog from "./components/UnsavedChangesDialog";
+import GtaFolderDialog from "./components/GtaFolderDialog";
 import { loadOnboarded, setOnboarded, loadPrefs, PREFS_UPDATED_EVENT } from "./lib/prefs";
 import { trackUsage } from "./lib/usage";
 import { watchJunoSignIn } from "./lib/juno";
@@ -1187,6 +1188,7 @@ export default function Shell() {
           />
         )}
       </Suspense>
+      <GtaFolderDialog isTauriRuntime={isTauriRuntime} />
       <AnimatePresence>
         {booted && showOnboarding ? (
           <Suspense fallback={null}>

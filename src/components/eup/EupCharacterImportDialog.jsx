@@ -4,6 +4,8 @@ import { readFile } from "@tauri-apps/plugin-fs";
 import { AlertTriangle, FileUp, Loader2, RefreshCw, X } from "lucide-react";
 import { componentDisplayName } from "../../lib/eup";
 import { planCharacterImport, readCharacterFile, readCharacterText, readKvsRecords } from "../../lib/character-import";
+import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../../lib/gta-folder";
+import { clearAllGameFileCaches } from "./ped-files";
 
 const FORMAT_LABELS = {
   "vmenu-enhanced": "vMenu character",
@@ -113,6 +115,7 @@ export default function EupCharacterImportDialog({ isTauriRuntime, onScan, loadC
   const [selectedId, setSelectedId] = useState(null);
   const [outfitIndex, setOutfitIndex] = useState(0);
   const [contexts, setContexts] = useState({});
+  const [gtaRev, setGtaRev] = useState(0);
   const scanRun = useRef(0);
 
   const runScan = useCallback(async () => {
@@ -198,6 +201,12 @@ export default function EupCharacterImportDialog({ isTauriRuntime, onScan, loadC
       mounted.current = false;
     };
   }, []);
+  useEffect(() => subscribeGtaFolderChanged(() => {
+    clearAllGameFileCaches();
+    requested.current.clear();
+    setContexts({});
+    setGtaRev((value) => value + 1);
+  }), []);
   useEffect(() => {
     if (!gender || requested.current.has(gender)) return;
     requested.current.add(gender);
@@ -211,7 +220,7 @@ export default function EupCharacterImportDialog({ isTauriRuntime, onScan, loadC
       (value) => settle({ status: "ready", value }),
       (error) => settle({ status: "error", error: error?.message || String(error) }),
     );
-  }, [gender, loadContext]);
+  }, [gender, loadContext, gtaRev]);
 
   const plan = useMemo(() => {
     if (!selected || context?.status !== "ready") return null;
@@ -325,7 +334,17 @@ export default function EupCharacterImportDialog({ isTauriRuntime, onScan, loadC
             </p>
           ) : null}
           {selected && context?.status === "error" ? (
-            <p className="eup-dialog-error" role="alert">Game files unavailable: {context.error}</p>
+            <p className="eup-dialog-error" role="alert">
+              Game files unavailable: {context.error}
+              {isTauriRuntime && isGtaFolderError(context.error) ? (
+                <>
+                  {" "}
+                  <button type="button" className="lv-link" onClick={() => openGtaFolderDialog()}>
+                    Select GTA V folder
+                  </button>
+                </>
+              ) : null}
+            </p>
           ) : null}
           {plan ? <PlanSummary plan={plan} /> : null}
 

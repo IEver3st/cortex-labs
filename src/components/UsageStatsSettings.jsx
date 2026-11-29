@@ -5,9 +5,9 @@ import { Toggle } from "./ui/toggle";
 import { USAGE_CHANGED_EVENT, holdUsageStats, resetUsageInstallId, usageInstallId, usageStatsAvailable } from "../lib/usage";
 
 const USAGE_FACTS = [
-  ["Sends", "A random ID made on this PC, the app version, and one event: Studio opened, or how many liveries, templates, EUP packs, photos or siren setups you saved."],
-  ["Never sends", "Your files, their names or folders, details about your PC, or your Cortex account."],
-  ["Kept", "Counts with the ID for 400 days. Totals without it stay."],
+  ["Sends", "A random ID created on this PC, your Cortex Studio version, and basic event counts (app opened, plus how many liveries, templates, EUP packs, photos, or siren setups you saved)."],
+  ["Never sends", "Your files, filenames, folder paths, PC specs, or your Cortex account."],
+  ["Kept", "Events tied to your Usage ID are kept for 400 days. Anonymous totals without the ID stay."],
 ];
 
 export default function UsageStatsSettings({ enabled, onChange }) {
@@ -38,8 +38,8 @@ export default function UsageStatsSettings({ enabled, onChange }) {
           <div className="settings-row-title">Share usage stats</div>
           <div className="settings-row-desc">
             {available
-              ? "Count launches and saves so Cortex can see how many people use Studio. Turning it off stops every count."
-              : "Only the desktop app sends counts. This browser preview sends nothing."}
+              ? "Send anonymous launch and save counts so we know how Cortex Studio is used. Turning this off stops all counts immediately."
+              : "Only the desktop app sends usage counts. This browser preview sends nothing."}
           </div>
         </div>
         <Toggle checked={enabled} onChange={onChange} ariaLabel="Share anonymous usage stats" />
@@ -50,8 +50,8 @@ export default function UsageStatsSettings({ enabled, onChange }) {
             <div className="settings-row-title">Usage ID</div>
             <div className="settings-row-desc">
               {resetFailed
-                ? "Couldn't save a new ID. Storage may be full; the old ID stays."
-                : "Random, and not linked to you, your PC or your Cortex account. A new ID makes this PC count as a new install."}
+                ? "Couldn't save a new ID — storage may be full, so the current ID stays."
+                : "A random ID made on this PC — never linked to your identity, hardware, or Cortex account. Generating a new ID counts this PC as a fresh install."}
             </div>
           </div>
           <div className="settings-row-actions">

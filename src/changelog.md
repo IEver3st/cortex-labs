@@ -1,3 +1,15 @@
+version: 6.5.1
+date: 2026-11-29
+> Pick your GTA V Legacy folder directly from Settings or any game-file warning, expanded auto-detection across FiveM, Steam, Epic Games and Rockstar, and clearer, self-explanatory Settings copy throughout.
+
+## New
+- GTA V Legacy folder selector & expanded auto-detection | Open Settings > System > GTA V—or click Select GTA V folder right next to any game-file warning in EUP Studio, Photo Mode, or Vehicle license plates—to pick your GTA V Legacy folder or `GTA5.exe` directly. Includes step-by-step hints for Steam, Epic Games, and Rockstar Games Launcher, one-click fixes if you pick a subfolder, parent folder, or FiveM folder, clear guidance if GTA V Enhanced is selected, and automatic workspace reload once saved. Auto-detection now also checks FiveM's `CitizenFX.ini`, Epic Games manifests, 64-bit Rockstar registry keys, Windows Uninstall entries, and custom drives.
+
+## Improved
+- Clearer, self-explanatory Settings copy | Rewrote vague labels, descriptions, tooltips, and status messages across every Settings section (System, Viewer, Studio, Appearance, Watermark, Shortcuts, Cortex account, Privacy, and About) so every option clearly states what it changes, which workspaces it affects, and what stays untouched. Added descriptions to sliders and colour pickers, renamed ambiguous options like Template export format, Overwrite existing files, Auto-load EUP textures, and Windows / macOS dots while keeping old search terms working, and unified British English spelling across Watermark.
+
+---
+
 version: 6.5.0
 date: 2026-11-25
 > Prop Studio 2.0 with built-in Prop Doctor QA, Ped Bone Attachment and Lua export, `.ytyp.xml` generation, batch icons and turntable videos, Studio looks in Prop and Photo Mode, and a Studio-wide performance pass.
