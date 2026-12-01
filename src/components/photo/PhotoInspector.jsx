@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Bookmark, Camera, Check, ChevronDown, Copy, FileUp, Film, Pause, Play, Search, Square, Trash2 } from "lucide-react";
+import { Bookmark, Camera, Check, ChevronDown, Copy, FileUp, Film, FolderOpen, ImagePlus, Pause, Play, RefreshCw, Search, Square, Trash2, X } from "lucide-react";
 import { CLOTHING_PRESETS, bodyPresetsFor } from "../../lib/eup.js";
 import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../../lib/gta-folder.js";
 import { buildVehiclePaint } from "../../lib/vehicle-paint.js";
 import { analyzeClipMotion, formatClipCritiqueMarkdown } from "../../lib/anim-critique.js";
 import { listYcdFileClips } from "../eup/ped-files.js";
+import { elsSwitchBlocks } from "../../lib/els-lights.js";
+import { MISS_PATTERN_KEYS, MISS_PATTERN_LABELS } from "../../lib/els-vcf.js";
+import { CARCOLS_EXTENSIONS, formatExtraLightTag, formatSirenOptionLabel } from "../../lib/siren-source.js";
+import { loadPhotoElsVcf, readCarcolsFile } from "./photo-vehicle-setup.js";
 import {
+  CUSTOM_LIVERY_EXTENSIONS,
   LENS_MAX_MM,
   LENS_MIN_MM,
   LENS_PRESETS,
@@ -18,10 +23,11 @@ import {
   STEERING_LIMIT,
   litObjectIds,
   objectLabel,
+  resolvePhotoVehicleLightsState,
 } from "../../lib/photo-mode.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Toggle } from "../ui/toggle";
-import { ColorLine, ErrorText, FloorField, InspectorTabs, Slider, StageSection } from "../workspace/parts";
+import { ColorLine, ErrorText, FileCard, FloorField, InspectorTabs, Slider, StageSection } from "../workspace/parts";
 import { STUDIO_LOOK_PRESETS, getStudioPresetPatch, matchStudioPreset } from "../../lib/studio-presets.js";
 import PaintSlots from "../workspace/PaintSlots";
 import { PaneResizer } from "../workspace/PaneResizer";
@@ -506,7 +512,7 @@ function ObjectTab({ object, runtime, desktop, lit, showroom, onChange, onToggle
       <PlacementGroup object={object} onChange={onChange} />
       <SpotlightGroup object={object} lit={lit} showroom={showroom} onChange={onChange} />
       {object.kind === "vehicle" ? (
-        <p className="lv-slot-note">Doors, mods, extras, livery, plate and paint are in the Vehicle tab.</p>
+        <p className="lv-slot-note">Livery, lights, extras, doors, mods, plate and paint are in the Vehicle tab.</p>
       ) : null}
       {object.kind === "ped" ? (
         <PersonGroups key={object.id} object={object} runtime={runtime} desktop={desktop} onChange={onChange} onTogglePlay={onTogglePlay} />
@@ -659,18 +665,534 @@ function ModKitGroup({ object, runtime, onChange }) {
   );
 }
 
-function LightsGroup({ vehicle, setup, onChange }) {
+function LiveryGroup({ vehicle, runtime, controller, desktop, hasModLivery, onChange }) {
+  const [pickError, setPickError] = useState("");
+  const custom = vehicle.customLivery;
+  const liveries = controller.liveries;
+  const customStatus = runtime?.customLivery;
+  const unavailable = !desktop
+    ? "Custom livery images need the desktop app."
+    : !controller.nativeAvailable
+      ? "Custom liveries need the CodeWalker bridge (native materials didn't load)."
+      : "";
+
+  const pickImage = async () => {
+    setPickError("");
+    try {
+      const picked = await open({
+        multiple: false,
+        directory: false,
+        title: "Choose a livery image",
+        filters: [{ name: "Livery image", extensions: [...CUSTOM_LIVERY_EXTENSIONS] }],
+      });
+      if (typeof picked === "string" && picked) {
+        onChange({ customLivery: { path: picked, stamp: Date.now() } });
+      }
+    } catch (error) {
+      setPickError(`Couldn't open the file picker: ${errorText(error)}`);
+    }
+  };
+
+  return (
+    <section className="lv-group">
+      <h3 className="lv-group-title">Livery</h3>
+      <div className="pm-livery-custom">
+        <span className="cx-label">Custom image</span>
+        {custom ? (
+          <FileCard
+            path={custom.path}
+            actions={(
+              <>
+                <button
+                  type="button"
+                  className="cx-icon-btn"
+                  onClick={() => onChange({ customLivery: { path: custom.path, stamp: Date.now() } })}
+                  disabled={Boolean(unavailable) || customStatus?.state === "loading"}
+                  aria-label="Reload livery image"
+                  title="Reload livery image from disk"
+                >
+                  <RefreshCw aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="cx-icon-btn"
+                  onClick={pickImage}
+                  disabled={Boolean(unavailable)}
+                  aria-label="Replace livery image"
+                  title="Choose another livery image"
+                >
+                  <FolderOpen aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="cx-icon-btn"
+                  onClick={() => {
+                    setPickError("");
+                    onChange({ customLivery: null });
+                  }}
+                  aria-label="Remove livery image"
+                  title="Remove custom livery image"
+                >
+                  <X aria-hidden="true" />
+                </button>
+              </>
+            )}
+          />
+        ) : (
+          <button
+            type="button"
+            className="lv-drop lv-drop--inline"
+            onClick={pickImage}
+            disabled={Boolean(unavailable)}
+            title={unavailable || "Apply a loose livery image without editing the .ytd"}
+          >
+            <span className="lv-drop-title">
+              <ImagePlus aria-hidden="true" />
+              Load a livery image
+            </span>
+            <span className="lv-drop-hint">PNG, PSD, PDN, DDS, JPG, WebP and more. Or drop one on the viewfinder.</span>
+          </button>
+        )}
+        {unavailable ? <Note tone="warn">{unavailable}</Note> : null}
+        {customStatus?.state === "loading" ? <Note>Loading livery image…</Note> : null}
+        {customStatus?.state === "error" ? <Note tone="error">{customStatus.error}</Note> : null}
+        {customStatus?.warning ? <Note tone="warn">{customStatus.warning}</Note> : null}
+        {pickError ? <Note tone="error">{pickError}</Note> : null}
+      </div>
+
+      {liveries ? (
+        <>
+          <SelectRow
+            label="Texture livery"
+            value={vehicle.livery == null ? "model" : String(vehicle.livery)}
+            onChange={(value) => onChange({ livery: value === "model" ? null : Number(value) })}
+            options={[{ id: "model", label: "As modelled" }, ...liveries.map((number) => ({ id: String(number), label: `Livery ${number}` }))]}
+          />
+          {custom ? <p className="lv-slot-note">Your custom image overrides the vehicle&apos;s own and mod kit liveries until removed.</p> : null}
+          {runtime.liveryError ? <Note tone="error">{runtime.liveryError}</Note> : null}
+        </>
+      ) : custom && hasModLivery ? (
+        <p className="lv-slot-note">Your custom image overrides mod kit liveries until removed.</p>
+      ) : null}
+      {hasModLivery ? <p className="lv-slot-note">Mod kit liveries are in the Livery slot of the mod kit.</p> : null}
+    </section>
+  );
+}
+
+const ELS_DIALECT_LABELS = { "els-v8": "ELS V8", "miss-els": "MISS-ELS" };
+
+function LightsGroup({ vehicle, runtime, controller, lightState, desktop, onChange }) {
+  const [pickError, setPickError] = useState("");
   const lights = vehicle.lights;
   const setLights = (patch) => onChange({ lights: { ...lights, ...patch } });
-  const hasSirens = Boolean(setup?.sirenSetting);
+  const setEls = (patch) => onChange({ els: { ...vehicle.els, ...patch } });
+  const setElsPreview = (patch) => setEls({ preview: { ...vehicle.els.preview, ...patch } });
+  const setup = runtime?.setup;
+  const elsData = runtime?.els;
+  const carcolsFile = runtime?.carcolsFile;
+  const { sirenSelection, elsEnabled } = lightState;
+  const sirenMeshCount = controller.modelLights?.sirens?.length || 0;
+  const hasSirenMeshes = sirenMeshCount > 0;
+  const hasSirenExtras = Object.values(controller.modelLights?.extras || {}).some((info) => info?.sirens?.length || info?.steady);
+  const hasSirens = Boolean(sirenSelection.setting) && hasSirenMeshes;
+  const hasElsControl = Boolean(elsData?.config || vehicle.els.mode === "els" || vehicle.els.vcfPath);
+  const showEmergency = hasSirenMeshes
+    || hasSirenExtras
+    || hasElsControl
+    || Boolean(vehicle.sirenSource)
+    || Boolean(sirenSelection.setting)
+    || sirenSelection.options.length > 0;
+  const ulc = setup?.ulc || null;
+  const hasReverse = (controller.modelLights?.lamps || []).some((name) => name.startsWith("reversinglight"));
+  const ulcButtons = new Set(vehicle.ulc?.buttons || []);
+
+  const pickCarcols = async () => {
+    setPickError("");
+    let picked;
+    try {
+      picked = await open({
+        multiple: false,
+        directory: false,
+        title: "Choose a carcols.meta file",
+        filters: [{ name: "carcols.meta", extensions: [...CARCOLS_EXTENSIONS] }],
+      });
+    } catch (error) {
+      setPickError(`Couldn't open the file picker: ${errorText(error)}`);
+      return;
+    }
+    if (typeof picked !== "string" || !picked) return;
+    // Validate before switching so a bad file never drops a working siren setup.
+    try {
+      const parsed = await readCarcolsFile(picked);
+      const sameFile = vehicle.sirenSource?.mode === "file"
+        && vehicle.sirenSource.path.toLowerCase() === picked.toLowerCase();
+      const keepId = sameFile && vehicle.sirenSource.settingId != null
+        && parsed.sirens.some((entry) => entry.id === vehicle.sirenSource.settingId)
+        ? vehicle.sirenSource.settingId
+        : null;
+      onChange({
+        sirenSource: { mode: "file", path: picked, settingId: keepId, stamp: Date.now() },
+        lights: { ...lights, sirens: true },
+      });
+    } catch (error) {
+      setPickError(errorText(error));
+    }
+  };
+
+  const pickVcf = async () => {
+    setPickError("");
+    let picked;
+    try {
+      picked = await open({
+        multiple: false,
+        directory: false,
+        title: "Choose an ELS VCF (.xml)",
+        filters: [{ name: "ELS vehicle configuration", extensions: ["xml"] }],
+      });
+    } catch (error) {
+      setPickError(`Couldn't open the file picker: ${errorText(error)}`);
+      return;
+    }
+    if (typeof picked !== "string" || !picked) return;
+    try {
+      const loaded = await loadPhotoElsVcf({ vcfPath: picked });
+      if (!loaded?.config) throw new Error("Selected file is not a valid ELS VCF.");
+      onChange({ els: { ...vehicle.els, mode: "els", vcfPath: picked, vcfStamp: Date.now() } });
+    } catch (error) {
+      setPickError(errorText(error));
+    }
+  };
+
+  const toggleUlcButton = (extra) => {
+    const current = vehicle.ulc?.buttons || [];
+    const next = ulcButtons.has(extra) ? current.filter((item) => item !== extra) : [...current, extra];
+    onChange({ ulc: { ...vehicle.ulc, buttons: next } });
+  };
+
+  const elsConfig = elsData?.config || null;
+  const elsBlocks = elsConfig ? elsSwitchBlocks(elsConfig) : null;
+  const elsPreview = vehicle.els.preview;
+  const elsV8Blocked = elsConfig?.dialect === "els-v8"
+    ? [
+      ["Cruise", elsBlocks?.cruise],
+      ["Takedowns", elsBlocks?.takedowns],
+      ["Scene", elsBlocks?.scene],
+    ].filter(([, reason]) => Boolean(reason))
+    : [];
+  const elsMissBlocked = elsConfig?.dialect === "miss-els"
+    ? MISS_PATTERN_KEYS.map((key) => [MISS_PATTERN_LABELS[key], elsBlocks?.miss?.[key]]).filter(([, reason]) => Boolean(reason))
+    : [];
+  const showSettingPicker = !elsEnabled && hasSirenMeshes && (
+    sirenSelection.options.length > 1
+    || (sirenSelection.options.length === 1 && !sirenSelection.setting)
+    || sirenSelection.origin === "file"
+  );
+  const sirenDisabledReason = !hasSirenMeshes
+    ? "This model has no emissive meshes on sirenN bones."
+    : setup?.status === "loading" && vehicle.sirenSource?.mode !== "file"
+      ? "Reading the vehicle's carcols…"
+      : sirenSelection.reason;
+
   return (
     <section className="lv-group">
       <h3 className="lv-group-title">Lights</h3>
-      <div className={`lv-toggle-row ${hasSirens ? "" : "pm-is-disabled"}`}>
-        <span>Emergency lights</span>
-        <Toggle checked={lights.sirens && hasSirens} onChange={(sirens) => setLights({ sirens })} ariaLabel="Emergency lights" disabled={!hasSirens} />
-      </div>
-      {setup?.status === "ready" && !hasSirens ? <p className="lv-slot-note">This vehicle has no siren settings in its carcols.</p> : null}
+
+      {showEmergency ? (
+        <>
+          {hasElsControl ? (
+            <Seg
+              id="pm-light-system"
+              label="Lighting"
+              value={elsEnabled ? "els" : "carcols"}
+              onChange={(mode) => setEls({ mode })}
+              options={[
+                { id: "carcols", label: "Carcols" },
+                { id: "els", label: "ELS" },
+              ]}
+            />
+          ) : null}
+
+          {elsEnabled ? (
+            <div className="pm-light-source">
+              {elsData?.path ? (
+                <FileCard
+                  path={elsData.path}
+                  actions={(
+                    <>
+                      <button
+                        type="button"
+                        className="cx-icon-btn"
+                        onClick={() => setEls({ vcfStamp: Date.now() })}
+                        disabled={!desktop || elsData?.status === "loading"}
+                        aria-label="Reload ELS VCF"
+                        title="Reload ELS VCF from disk"
+                      >
+                        <RefreshCw aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="cx-icon-btn"
+                        onClick={pickVcf}
+                        disabled={!desktop}
+                        aria-label="Change ELS VCF"
+                        title="Choose another ELS VCF (.xml)"
+                      >
+                        <FolderOpen aria-hidden="true" />
+                      </button>
+                      {vehicle.els.vcfPath ? (
+                        <button
+                          type="button"
+                          className="cx-icon-btn"
+                          onClick={() => setEls({ vcfPath: "", vcfStamp: Date.now() })}
+                          aria-label="Find ELS VCF automatically"
+                          title="Find VCF automatically"
+                        >
+                          <X aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                />
+              ) : (
+                <button type="button" className="cx-btn lv-btn-sm" onClick={pickVcf} disabled={!desktop}>
+                  <FileUp aria-hidden="true" />
+                  Open ELS VCF (.xml)…
+                </button>
+              )}
+              {elsData?.status === "loading" ? <Note>Reading ELS configuration…</Note> : null}
+              {elsData?.error ? <Note tone="error">{elsData.error}</Note> : null}
+              {elsConfig ? (
+                <>
+                  <p className="lv-slot-note">{ELS_DIALECT_LABELS[elsConfig.dialect] || "ELS"} VCF active.</p>
+                  {elsConfig.dialect === "els-v8" ? (
+                    <>
+                      <Seg
+                        id="pm-els-stage"
+                        label="Stage"
+                        value={String(elsPreview.stage)}
+                        onChange={(value) => setElsPreview({ stage: Number(value) })}
+                        options={[
+                          { id: "0", label: "Off" },
+                          { id: "1", label: "1" },
+                          { id: "2", label: "2" },
+                          { id: "3", label: "3" },
+                        ]}
+                      />
+                      <div className="lv-field">
+                        <span className="cx-label">ELS switches</span>
+                        <div className="vl-chips" role="group" aria-label="ELS switches">
+                          {[
+                            ["cruise", "Cruise", "Cruise lights: steady primaries"],
+                            ["takedowns", "Takedowns", "Takedowns: extra 11"],
+                            ["scene", "Scene", "Scene lights: extra 12"],
+                          ].map(([key, label, tip]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              className={`vl-chip ${elsPreview[key] && !elsBlocks[key] ? "is-on" : ""}`}
+                              aria-pressed={Boolean(elsPreview[key] && !elsBlocks[key])}
+                              disabled={Boolean(elsBlocks[key])}
+                              title={elsBlocks[key] || tip}
+                              onClick={() => setElsPreview({ [key]: !elsPreview[key] })}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        {elsV8Blocked.length ? (
+                          <p className="lv-slot-note">
+                            Unavailable: {elsV8Blocked.map(([label, reason]) => `${label} (${reason})`).join(" · ")}.
+                          </p>
+                        ) : null}
+                      </div>
+                      {!elsData?.pack ? (
+                        <p className="lv-slot-note">Using approximate flash timing. Import ELS-FiveM pattern tables in Sirens for exact patterns.</p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <div className="lv-field">
+                      <span className="cx-label">ELS patterns</span>
+                      <div className="vl-chips" role="group" aria-label="MISS-ELS pattern keys">
+                        {MISS_PATTERN_KEYS.map((key) => {
+                          const active = Boolean(elsPreview.miss?.[key] && !elsBlocks.miss[key]);
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              className={`vl-chip ${active ? "is-on" : ""}`}
+                              aria-pressed={active}
+                              disabled={Boolean(elsBlocks.miss[key])}
+                              title={elsBlocks.miss[key] || undefined}
+                              onClick={() => setElsPreview({ miss: { ...elsPreview.miss, [key]: !elsPreview.miss?.[key] } })}
+                            >
+                              {MISS_PATTERN_LABELS[key]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {elsMissBlocked.length ? (
+                        <p className="lv-slot-note">
+                          Unavailable: {elsMissBlocked.map(([label, reason]) => `${label} (${reason})`).join(" · ")}.
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+          ) : (
+            <div className="pm-light-source">
+              <div className={`lv-toggle-row ${hasSirens ? "" : "pm-is-disabled"}`}>
+                <span>Emergency lights</span>
+                <Toggle
+                  checked={lights.sirens && hasSirens}
+                  onChange={(sirens) => setLights({ sirens })}
+                  ariaLabel="Emergency lights"
+                  disabled={!hasSirens}
+                />
+              </div>
+
+              {hasSirens ? (
+                <>
+                  <p className="lv-slot-note">{formatSirenOptionLabel(sirenSelection.setting)}</p>
+                  {sirenSelection.statusHint ? (
+                    <Note tone={sirenSelection.unlinked ? "warn" : "idle"}>{sirenSelection.statusHint}</Note>
+                  ) : null}
+                </>
+              ) : sirenDisabledReason ? (
+                <Note tone={carcolsFile?.status === "error" ? "error" : "idle"}>{sirenDisabledReason}</Note>
+              ) : null}
+
+              {showSettingPicker ? (
+                <SelectRow
+                  label="Siren setting"
+                  value={sirenSelection.setting ? String(sirenSelection.setting.id) : ""}
+                  placeholder="Choose a siren setting…"
+                  onChange={(value) => {
+                    const settingId = Number(value);
+                    if (vehicle.sirenSource?.mode === "file") {
+                      onChange({ sirenSource: { ...vehicle.sirenSource, settingId } });
+                    } else {
+                      onChange({ sirenSource: { mode: "resource", path: "", settingId } });
+                    }
+                  }}
+                  options={sirenSelection.options.map((entry) => ({
+                    id: String(entry.id),
+                    label: formatSirenOptionLabel(entry),
+                  }))}
+                />
+              ) : null}
+
+              {desktop && hasSirenMeshes ? (
+                vehicle.sirenSource?.mode === "file" ? (
+                  <FileCard
+                    path={vehicle.sirenSource.path}
+                    actions={(
+                      <>
+                        <button
+                          type="button"
+                          className="cx-icon-btn"
+                          onClick={() => onChange({ sirenSource: { ...vehicle.sirenSource, stamp: Date.now() } })}
+                          disabled={carcolsFile?.status === "loading"}
+                          aria-label="Reload carcols.meta"
+                          title="Reload carcols.meta from disk"
+                        >
+                          <RefreshCw aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="cx-icon-btn"
+                          onClick={pickCarcols}
+                          aria-label="Change carcols.meta"
+                          title="Choose another carcols.meta"
+                        >
+                          <FolderOpen aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="cx-icon-btn"
+                          onClick={() => {
+                            setPickError("");
+                            onChange({ sirenSource: null });
+                          }}
+                          aria-label="Use resource carcols.meta"
+                          title="Clear file and use resource carcols.meta"
+                        >
+                          <X aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                  />
+                ) : !sirenSelection.setting ? (
+                  <button type="button" className="cx-btn lv-btn-sm" onClick={pickCarcols}>
+                    <FileUp aria-hidden="true" />
+                    Load carcols.meta…
+                  </button>
+                ) : (
+                  <div className="pm-light-links">
+                    <button type="button" className="lv-link" onClick={pickCarcols}>
+                      Load another carcols.meta…
+                    </button>
+                    {vehicle.sirenSource?.mode === "resource" ? (
+                      <button type="button" className="lv-link" onClick={() => onChange({ sirenSource: null })}>
+                        Reset to default
+                      </button>
+                    ) : null}
+                  </div>
+                )
+              ) : null}
+
+              {ulc?.park.enabled ? (
+                <Seg
+                  id="pm-ulc-motion"
+                  label="ULC pattern"
+                  value={vehicle.ulc?.motion || "drive"}
+                  onChange={(motion) => onChange({ ulc: { ...vehicle.ulc, motion } })}
+                  options={[
+                    { id: "drive", label: "Driving" },
+                    { id: "park", label: "Parked" },
+                  ]}
+                />
+              ) : null}
+
+              {ulc?.buttons.length ? (
+                <div className="lv-field">
+                  <span className="cx-label">ULC buttons</span>
+                  <div className="vl-chips" role="group" aria-label="Lighting controller buttons">
+                    {ulc.buttons.map((button) => {
+                      const pressed = ulcButtons.has(button.extra);
+                      return (
+                        <button
+                          key={button.extra}
+                          type="button"
+                          className={`vl-chip ${pressed ? "is-on" : ""}`}
+                          aria-pressed={pressed}
+                          onClick={() => toggleUlcButton(button.extra)}
+                          title={`Extra ${button.extra}${button.key != null ? ` · ULC key ${button.key}` : ""}`}
+                        >
+                          <span>{button.label}</span>
+                          {button.key != null ? <span className="vl-chip-key">{button.key}</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {!hasElsControl && desktop && hasSirenExtras ? (
+                <div className="pm-light-links">
+                  <button type="button" className="lv-link" onClick={pickVcf}>
+                    Using ELS? Open VCF (.xml)…
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </>
+      ) : null}
+
+      {pickError ? <Note tone="error">{pickError}</Note> : null}
+
       <Seg
         id="pm-headlights"
         label="Headlights"
@@ -698,11 +1220,99 @@ function LightsGroup({ vehicle, setup, onChange }) {
         <span>Brake lights</span>
         <Toggle checked={lights.brakes} onChange={(brakes) => setLights({ brakes })} ariaLabel="Brake lights" />
       </div>
+      {hasReverse ? (
+        <div className="lv-toggle-row">
+          <span>Reverse lights</span>
+          <Toggle checked={lights.reverse} onChange={(reverse) => setLights({ reverse })} ariaLabel="Reverse lights" />
+        </div>
+      ) : null}
       <div className="lv-toggle-row">
         <span>Extra lamps</span>
         <Toggle checked={lights.extras} onChange={(extras) => setLights({ extras })} ariaLabel="Extra lamps" />
       </div>
       <p className="lv-slot-note">Lit lamps glow and light the body, nearby objects and the floor. Dim the studio in the Scene tab to let them carry the shot.</p>
+    </section>
+  );
+}
+
+function ExtrasGroup({ vehicle, controller, lightState, onChange }) {
+  const extras = controller.extras || [];
+  if (!extras.length) return null;
+  const lightExtras = controller.modelLights?.extras || {};
+  const { extrasPlan, autoPlan, elsActive, elsLive } = lightState;
+  const onSet = new Set(extrasPlan.on);
+  const autoOnSet = new Set(autoPlan.on);
+  const disabledSet = new Set(vehicle.extrasDisabled || []);
+  const elsControlled = elsActive && elsLive?.config
+    ? new Set((elsLive.config.lights || []).filter((light) => light.kind === "extra" && light.controlled).map((light) => light.id))
+    : new Set();
+  const hasManual = Object.keys(vehicle.extras || {}).length > 0 || disabledSet.size > 0;
+
+  const toggleExtra = (index, nextOn) => {
+    const nextExtras = { ...(vehicle.extras || {}) };
+    const nextDisabled = new Set(vehicle.extrasDisabled || []);
+    const wouldBeAuto = autoOnSet.has(index);
+    if (nextOn) {
+      nextDisabled.delete(index);
+      if (wouldBeAuto) delete nextExtras[index];
+      else nextExtras[index] = true;
+    } else {
+      delete nextExtras[index];
+      if (wouldBeAuto) nextDisabled.add(index);
+      else nextDisabled.delete(index);
+    }
+    onChange({
+      extras: nextExtras,
+      extrasDisabled: [...nextDisabled].sort((a, b) => a - b),
+    });
+  };
+
+  return (
+    <section className="lv-group">
+      <div className="lv-group-head">
+        <h3 className="lv-group-title">Extras</h3>
+        {hasManual ? (
+          <button
+            type="button"
+            className="lv-link"
+            onClick={() => onChange({ extras: {}, extrasDisabled: [] })}
+          >
+            Reset
+          </button>
+        ) : null}
+      </div>
+      {elsActive ? <p className="lv-slot-note">ELS is switching the extras it controls.</p> : null}
+      {extras.map((extra) => {
+        const isElsControlled = elsControlled.has(extra.index);
+        const isOn = onSet.has(extra.index);
+        const lightTag = formatExtraLightTag(lightExtras[extra.index]);
+        const reason = extrasPlan.reasons[extra.index];
+        const statusText = isElsControlled
+          ? "Controlled by ELS"
+          : reason === "Manual"
+            ? "Manual"
+            : reason
+              ? `Auto · ${reason}`
+              : disabledSet.has(extra.index)
+                ? "Overridden off"
+                : "";
+        const meta = [lightTag, statusText].filter(Boolean).join(" · ");
+        return (
+          <div key={extra.index} className={`lv-toggle-row pm-extra-row ${isElsControlled ? "pm-is-disabled" : ""}`}>
+            <div className="pm-extra-text">
+              <span>{extra.label}</span>
+              {meta ? <span className="pm-extra-meta">{meta}</span> : null}
+            </div>
+            <Toggle
+              checked={isOn}
+              disabled={isElsControlled}
+              title={isElsControlled ? "Controlled by the active ELS VCF" : undefined}
+              onChange={(on) => toggleExtra(extra.index, on)}
+              ariaLabel={`Show ${extra.label}`}
+            />
+          </div>
+        );
+      })}
     </section>
   );
 }
@@ -718,12 +1328,36 @@ function VehicleTab({ object, runtime, desktop, onChange }) {
   const setup = runtime.setup;
   const lock = setup?.steeringLock ?? STEERING_LIMIT;
   const extras = controller.extras || [];
-  const liveries = controller.liveries;
+  const lightState = resolvePhotoVehicleLightsState({
+    object,
+    setup,
+    carcolsFile: runtime.carcolsFile,
+    elsData: runtime.els,
+    availableExtras: extras.map((extra) => extra.index),
+    lightExtras: controller.modelLights?.extras || {},
+  });
+  const hasModLivery = (setup?.kits || []).some((kit) => (kit.slots || []).some((slot) => slot.type === "VMT_LIVERY_MOD"));
   return (
     <>
+      <LiveryGroup
+        vehicle={vehicle}
+        runtime={runtime}
+        controller={controller}
+        desktop={desktop}
+        hasModLivery={hasModLivery}
+        onChange={setVehicle}
+      />
+      <LightsGroup
+        vehicle={vehicle}
+        runtime={runtime}
+        controller={controller}
+        lightState={lightState}
+        desktop={desktop}
+        onChange={setVehicle}
+      />
+      <ExtrasGroup vehicle={vehicle} controller={controller} lightState={lightState} onChange={setVehicle} />
       <DoorsGroup object={object} rig={controller.rig} roof={Boolean(setup?.roof)} onChange={onChange} />
       {setup?.roofError ? <Note tone="warn">{setup.roofError}</Note> : null}
-      <LightsGroup vehicle={vehicle} setup={setup} onChange={setVehicle} />
       <section className="lv-group">
         <h3 className="lv-group-title">Wheels</h3>
         <Slider
@@ -738,44 +1372,6 @@ function VehicleTab({ object, runtime, desktop, onChange }) {
         />
       </section>
       <ModKitGroup object={object} runtime={runtime} onChange={onChange} />
-      {extras.length ? (
-        <section className="lv-group">
-          <div className="lv-group-head">
-            <h3 className="lv-group-title">Extras</h3>
-            {Object.keys(vehicle.extras).length ? (
-              <button type="button" className="lv-link" onClick={() => setVehicle({ extras: {} })}>All off</button>
-            ) : null}
-          </div>
-          {extras.map((extra) => (
-            <div key={extra.index} className="lv-toggle-row">
-              <span>{extra.label}</span>
-              <Toggle
-                checked={Boolean(vehicle.extras[extra.index])}
-                onChange={(on) => {
-                  const next = { ...vehicle.extras };
-                  if (on) next[extra.index] = true;
-                  else delete next[extra.index];
-                  setVehicle({ extras: next });
-                }}
-                ariaLabel={`Show ${extra.label}`}
-              />
-            </div>
-          ))}
-        </section>
-      ) : null}
-      {liveries ? (
-        <section className="lv-group">
-          <h3 className="lv-group-title">Livery</h3>
-          <SelectRow
-            label="Texture livery"
-            value={vehicle.livery == null ? "model" : String(vehicle.livery)}
-            onChange={(value) => setVehicle({ livery: value === "model" ? null : Number(value) })}
-            options={[{ id: "model", label: "As modelled" }, ...liveries.map((number) => ({ id: String(number), label: `Livery ${number}` }))]}
-          />
-          {runtime.liveryError ? <Note tone="error">{runtime.liveryError}</Note> : null}
-          <p className="lv-slot-note">Mod kit liveries are in the Livery slot of the mod kit.</p>
-        </section>
-      ) : null}
       <VehiclePlatePanel
         plate={vehicle.plate}
         onChange={(patch) => setVehicle({ plate: { ...vehicle.plate, ...patch } })}
@@ -1013,7 +1609,7 @@ export default function PhotoInspector({
         onChange={onTab}
       />
       <div className="lv-inspector-scroll custom-scrollbar">
-        {shown === "vehicle" ? <VehicleTab object={selected} runtime={runtime} desktop={desktop} onChange={onObject} /> : null}
+        {shown === "vehicle" ? <VehicleTab key={selected.id} object={selected} runtime={runtime} desktop={desktop} onChange={onObject} /> : null}
         {shown === "object" ? (
           <ObjectTab
             object={selected}

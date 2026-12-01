@@ -1666,11 +1666,14 @@ public static partial class Program
 
         // Vehicle texture chains come from vehicles.meta; props name theirs in a .ytyp archetype.
         var vehicleContext = source.Fragment != null ? TryReadVehicleTextureContext(inputPath) : null;
-        foreach (var ytdPath in EnumerateResourceSharedYtdPaths(inputPath, vehicleContext))
+        if (source.Fragment != null)
         {
-            var txdName = Path.GetFileNameWithoutExtension(ytdPath) ?? "resource";
-            resourceTxdNames.Add(txdName);
-            ExportYtdFromPath(ytdPath, "ytd", $"shared/{SanitizeFolderName(txdName)}", textureRoot, library, exportedYtdPaths);
+            foreach (var ytdPath in EnumerateResourceSharedYtdPaths(inputPath, vehicleContext))
+            {
+                var txdName = Path.GetFileNameWithoutExtension(ytdPath) ?? "resource";
+                resourceTxdNames.Add(txdName);
+                ExportYtdFromPath(ytdPath, "ytd", $"shared/{SanitizeFolderName(txdName)}", textureRoot, library, exportedYtdPaths);
+            }
         }
 
         var archetypeTxds = source.Fragment == null ? FindArchetypeTextureDictionaries(inputPath, source.Format) : new List<uint>();
@@ -1697,7 +1700,7 @@ public static partial class Program
 
         foreach (var texture in CollectEmbeddedTextures(source.TextureOwners))
         {
-            ExportTexture(texture, "embedded", "embedded", textureRoot, library, addByName: false, Path.GetFileName(inputPath));
+            ExportTexture(texture, "embedded", "embedded", textureRoot, library, addByName: true, Path.GetFileName(inputPath));
         }
 
         return library;
@@ -1872,6 +1875,7 @@ public static partial class Program
                 library.Entries.Add(exported);
                 var key = NormalizeTextureLookupKey(item.Name);
                 if (!library.ByName.ContainsKey(key)) library.ByName[key] = exported;
+                if (item.NameHash != 0 && !library.ByHash.ContainsKey(item.NameHash)) library.ByHash[item.NameHash] = exported;
             }
             return;
         }
@@ -1966,9 +1970,106 @@ public static partial class Program
         else
         {
             addCandidate(Path.Combine(parent, $"{stem}+hi.ytd"));
+            addCandidate(Path.Combine(parent, $"{stem}_hi.ytd"));
         }
 
         return candidates;
+    }
+
+    private const int VehicleMetaScanFileLimit = 128;
+    private const long VehicleMetaScanMaxBytes = 8L * 1024 * 1024;
+    private const int ResourceYtdScanFileLimit = 8192;
+    private static readonly HashSet<string> IgnoredScanDirs = new(StringComparer.OrdinalIgnoreCase) { ".git", "node_modules", "cache" };
+
+    private static string? FindVehicleMetaRoot(string inputPath)
+    {
+        var manifestRoot = FindResourceRoot(inputPath);
+        if (!string.IsNullOrWhiteSpace(manifestRoot)) return manifestRoot;
+        var modelDir = Path.GetDirectoryName(Path.GetFullPath(inputPath));
+        if (string.IsNullOrWhiteSpace(modelDir)) return null;
+        var parentDir = Directory.GetParent(modelDir)?.FullName;
+        if (!string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(Path.Combine(parentDir, "data")))
+        {
+            return parentDir;
+        }
+        return modelDir;
+    }
+
+    private static IEnumerable<string> EnumerateVehicleMetaFiles(string metaRoot, string inputPath)
+    {
+        var found = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void walk(string directory, int depth)
+        {
+            if (found.Count >= VehicleMetaScanFileLimit) return;
+            IEnumerable<string> entries;
+            try
+            {
+                entries = Directory.EnumerateFileSystemEntries(directory);
+            }
+            catch
+            {
+                return;
+            }
+            foreach (var entry in entries)
+            {
+                if (found.Count >= VehicleMetaScanFileLimit) return;
+                if (Directory.Exists(entry))
+                {
+                    if (depth >= 5) continue;
+                    var dirName = Path.GetFileName(entry);
+                    if (string.IsNullOrWhiteSpace(dirName) || IgnoredScanDirs.Contains(dirName) || string.Equals(dirName, "stream", StringComparison.OrdinalIgnoreCase)) continue;
+                    walk(entry, depth + 1);
+                }
+                else if (entry.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) && seen.Add(entry))
+                {
+                    found.Add(entry);
+                }
+            }
+        }
+
+        walk(metaRoot, 0);
+        var modelDir = Path.GetDirectoryName(Path.GetFullPath(inputPath));
+        if (!string.IsNullOrWhiteSpace(modelDir) && !string.Equals(modelDir, metaRoot, StringComparison.OrdinalIgnoreCase) && Directory.Exists(modelDir))
+        {
+            try
+            {
+                foreach (var entry in Directory.EnumerateFiles(modelDir, "*.meta", SearchOption.TopDirectoryOnly))
+                {
+                    if (found.Count >= VehicleMetaScanFileLimit) break;
+                    if (seen.Add(entry)) found.Add(entry);
+                }
+            }
+            catch
+            {
+            }
+        }
+        return found;
+    }
+
+    private static string? PeekMetaRootElement(string filePath)
+    {
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (!info.Exists || info.Length == 0 || info.Length > VehicleMetaScanMaxBytes) return null;
+            using var reader = XmlReader.Create(filePath, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Ignore,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                IgnoreWhitespace = true,
+            });
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.Element) return reader.Name;
+            }
+        }
+        catch
+        {
+        }
+        return null;
     }
 
     private static VehicleTextureContext? TryReadVehicleTextureContext(string inputPath)
@@ -1978,31 +2079,30 @@ public static partial class Program
             var modelName = GetInputModelStem(inputPath);
             if (string.IsNullOrWhiteSpace(modelName)) return null;
 
-            var resourceRoot = FindResourceRoot(inputPath);
-            if (string.IsNullOrWhiteSpace(resourceRoot)) return null;
-
-            var dataDirectory = Path.Combine(resourceRoot, "data");
-            if (!Directory.Exists(dataDirectory)) return null;
+            var resourceRoot = FindVehicleMetaRoot(inputPath);
+            if (string.IsNullOrWhiteSpace(resourceRoot) || !Directory.Exists(resourceRoot)) return null;
 
             var context = new VehicleTextureContext(modelName, resourceRoot);
-
-            foreach (var vehiclesMetaPath in Directory.GetFiles(dataDirectory, "*vehicles.meta", SearchOption.AllDirectories))
+            foreach (var metaPath in EnumerateVehicleMetaFiles(resourceRoot, inputPath))
             {
-                RecordInput(vehiclesMetaPath);
-                TryPopulateVehicleContextFromVehiclesMeta(vehiclesMetaPath, context);
-            }
+                var fileName = Path.GetFileName(metaPath);
+                var rootName = PeekMetaRootElement(metaPath);
+                var isVehicles = string.Equals(rootName, "CVehicleModelInfo__InitDataList", StringComparison.OrdinalIgnoreCase)
+                    || (rootName == null && fileName.EndsWith("vehicles.meta", StringComparison.OrdinalIgnoreCase));
+                var isGtxd = string.Equals(rootName, "CMapParentTxds", StringComparison.OrdinalIgnoreCase)
+                    || (rootName == null && fileName.EndsWith("gtxd.meta", StringComparison.OrdinalIgnoreCase));
+                if (!isVehicles && !isGtxd) continue;
 
-            foreach (var gtxdMetaPath in Directory.GetFiles(dataDirectory, "*gtxd.meta", SearchOption.AllDirectories))
-            {
-                RecordInput(gtxdMetaPath);
-                TryPopulateVehicleContextFromGtxdMeta(gtxdMetaPath, context);
+                RecordInput(metaPath);
+                if (isVehicles) TryPopulateVehicleContextFromVehiclesMeta(metaPath, context);
+                else TryPopulateVehicleContextFromGtxdMeta(metaPath, context);
             }
 
             return context;
         }
         catch (Exception ex)
         {
-            Warn($"The resource's data folder could not be read, so its texture dictionary names were skipped: {ShortReason(ex)}");
+            Warn($"The resource's meta files could not be read, so its texture dictionary names were skipped: {ShortReason(ex)}");
             return null;
         }
     }
@@ -2018,7 +2118,7 @@ public static partial class Program
     private static string? FindResourceRoot(string inputPath)
     {
         var directory = Path.GetDirectoryName(inputPath);
-        while (!string.IsNullOrWhiteSpace(directory))
+        for (var depth = 0; depth < 6 && !string.IsNullOrWhiteSpace(directory); depth += 1)
         {
             if (File.Exists(Path.Combine(directory, "fxmanifest.lua")) || File.Exists(Path.Combine(directory, "__resource.lua")))
             {
@@ -2032,6 +2132,31 @@ public static partial class Program
         return null;
     }
 
+    private static XmlNode? FindChildIgnoreCase(XmlNode? parent, string name)
+    {
+        if (parent == null) return null;
+        foreach (XmlNode child in parent.ChildNodes)
+        {
+            if (child.NodeType == XmlNodeType.Element && string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private static IEnumerable<XmlNode> FindChildrenIgnoreCase(XmlNode? parent, string name)
+    {
+        if (parent == null) yield break;
+        foreach (XmlNode child in parent.ChildNodes)
+        {
+            if (child.NodeType == XmlNodeType.Element && string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return child;
+            }
+        }
+    }
+
     private static void TryPopulateVehicleContextFromVehiclesMeta(string filePath, VehicleTextureContext context)
     {
         try
@@ -2039,38 +2164,34 @@ public static partial class Program
             var document = new XmlDocument();
             document.Load(filePath);
 
-            var root = document.SelectSingleNode("CVehicleModelInfo__InitDataList");
+            var root = FindChildIgnoreCase(document, "CVehicleModelInfo__InitDataList");
             if (root == null) return;
 
-            var residentTxd = root.SelectSingleNode("residentTxd")?.InnerText?.Trim();
+            var residentTxd = FindChildIgnoreCase(root, "residentTxd")?.InnerText?.Trim();
             if (!string.IsNullOrWhiteSpace(residentTxd))
             {
                 context.AddResidentTxd(residentTxd);
             }
 
-            var initItems = document.SelectNodes("CVehicleModelInfo__InitDataList/InitDatas/Item | CVehicleModelInfo__InitDataList/InitDatas/item");
-            if (initItems != null)
+            var initDatas = FindChildIgnoreCase(root, "InitDatas");
+            foreach (var item in FindChildrenIgnoreCase(initDatas, "Item"))
             {
-                foreach (XmlNode item in initItems)
-                {
-                    var modelName = item.SelectSingleNode("modelName")?.InnerText?.Trim();
-                    if (!string.Equals(modelName, context.ModelName, StringComparison.OrdinalIgnoreCase)) continue;
+                var modelName = FindChildIgnoreCase(item, "modelName")?.InnerText?.Trim();
+                if (!string.Equals(modelName, context.ModelName, StringComparison.OrdinalIgnoreCase)) continue;
 
-                    var txdName = item.SelectSingleNode("txdName")?.InnerText?.Trim();
-                    if (!string.IsNullOrWhiteSpace(txdName))
-                    {
-                        context.CurrentTxdName = txdName;
-                    }
-                    break;
+                var txdName = FindChildIgnoreCase(item, "txdName")?.InnerText?.Trim();
+                if (!string.IsNullOrWhiteSpace(txdName))
+                {
+                    context.CurrentTxdName = txdName;
                 }
+                break;
             }
 
-            var relationships = document.SelectNodes("CVehicleModelInfo__InitDataList/txdRelationships/Item | CVehicleModelInfo__InitDataList/txdRelationships/item");
-            if (relationships == null) return;
-            foreach (XmlNode item in relationships)
+            var relationships = FindChildIgnoreCase(root, "txdRelationships");
+            foreach (var item in FindChildrenIgnoreCase(relationships, "Item"))
             {
-                var parent = item.SelectSingleNode("parent")?.InnerText?.Trim();
-                var child = item.SelectSingleNode("child")?.InnerText?.Trim();
+                var parent = FindChildIgnoreCase(item, "parent")?.InnerText?.Trim();
+                var child = FindChildIgnoreCase(item, "child")?.InnerText?.Trim();
                 context.AddRelationship(child, parent);
             }
         }
@@ -2086,12 +2207,12 @@ public static partial class Program
         {
             var document = new XmlDocument();
             document.Load(filePath);
-            var relationships = document.SelectNodes("CMapParentTxds/txdRelationships/Item | CMapParentTxds/txdRelationships/item");
-            if (relationships == null) return;
-            foreach (XmlNode item in relationships)
+            var root = FindChildIgnoreCase(document, "CMapParentTxds");
+            var relationships = FindChildIgnoreCase(root, "txdRelationships");
+            foreach (var item in FindChildrenIgnoreCase(relationships, "Item"))
             {
-                var parent = item.SelectSingleNode("parent")?.InnerText?.Trim();
-                var child = item.SelectSingleNode("child")?.InnerText?.Trim();
+                var parent = FindChildIgnoreCase(item, "parent")?.InnerText?.Trim();
+                var child = FindChildIgnoreCase(item, "child")?.InnerText?.Trim();
                 context.AddRelationship(child, parent);
             }
         }
@@ -2101,22 +2222,106 @@ public static partial class Program
         }
     }
 
+    private static Dictionary<string, List<string>> IndexResourceYtds(string searchRoot)
+    {
+        var byFileName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(searchRoot) || !Directory.Exists(searchRoot)) return byFileName;
+        var count = 0;
+
+        void walk(string directory, int depth)
+        {
+            if (count >= ResourceYtdScanFileLimit) return;
+            IEnumerable<string> entries;
+            try
+            {
+                entries = Directory.EnumerateFileSystemEntries(directory);
+            }
+            catch
+            {
+                return;
+            }
+            foreach (var entry in entries)
+            {
+                if (count >= ResourceYtdScanFileLimit) return;
+                if (Directory.Exists(entry))
+                {
+                    if (depth >= 6) continue;
+                    var name = Path.GetFileName(entry);
+                    if (string.IsNullOrWhiteSpace(name) || IgnoredScanDirs.Contains(name)) continue;
+                    walk(entry, depth + 1);
+                }
+                else if (entry.EndsWith(".ytd", StringComparison.OrdinalIgnoreCase))
+                {
+                    count += 1;
+                    var fileName = Path.GetFileName(entry);
+                    if (!byFileName.TryGetValue(fileName, out var list))
+                    {
+                        list = new List<string>();
+                        byFileName[fileName] = list;
+                    }
+                    list.Add(entry);
+                }
+            }
+        }
+
+        walk(searchRoot, 0);
+        return byFileName;
+    }
+
     private static IEnumerable<string> EnumerateResourceSharedYtdPaths(string inputPath, VehicleTextureContext? context)
     {
-        if (context == null || string.IsNullOrWhiteSpace(context.ResourceRoot)) yield break;
+        var modelDir = Path.GetDirectoryName(Path.GetFullPath(inputPath)) ?? string.Empty;
+        var resourceRoot = context?.ResourceRoot ?? FindVehicleMetaRoot(inputPath);
+        if (string.IsNullOrWhiteSpace(resourceRoot)) yield break;
 
-        var streamDirectory = Path.Combine(context.ResourceRoot, "stream");
-        if (!Directory.Exists(streamDirectory)) yield break;
+        var streamDirectory = Path.Combine(resourceRoot, "stream");
+        var searchRoot = Directory.Exists(streamDirectory) ? streamDirectory : resourceRoot;
+        var ytdIndex = IndexResourceYtds(searchRoot);
+        if (!string.IsNullOrWhiteSpace(modelDir) && Directory.Exists(modelDir)
+            && !modelDir.StartsWith(searchRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var entry in IndexResourceYtds(modelDir))
+            {
+                if (!ytdIndex.TryGetValue(entry.Key, out var list))
+                {
+                    ytdIndex[entry.Key] = entry.Value;
+                }
+                else
+                {
+                    list.AddRange(entry.Value);
+                }
+            }
+        }
+
+        var requestedNames = context != null
+            ? context.EnumerateRequestedTxdNames().ToList()
+            : new List<string> { GetInputModelStem(inputPath) };
+        var isHiInput = Path.GetFileNameWithoutExtension(inputPath)?.EndsWith("_hi", StringComparison.OrdinalIgnoreCase) == true;
+        var suffixes = isHiInput ? new[] { "_hi.ytd", "+hi.ytd", ".ytd" } : new[] { ".ytd", "+hi.ytd", "_hi.ytd" };
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var txdName in context.EnumerateRequestedTxdNames())
+        foreach (var txdName in requestedNames)
         {
-            foreach (var suffix in new[] { ".ytd", "+hi.ytd", "_hi.ytd" })
+            if (string.IsNullOrWhiteSpace(txdName)) continue;
+            foreach (var suffix in suffixes)
             {
-                var candidate = Path.Combine(streamDirectory, $"{txdName}{suffix}");
-                RecordInput(candidate);
-                if (!File.Exists(candidate)) continue;
-                if (seen.Add(candidate)) yield return candidate;
+                var fileName = $"{txdName}{suffix}";
+                if (ytdIndex.TryGetValue(fileName, out var matches) && matches.Count > 0)
+                {
+                    // Prefer dictionaries in the model's own folder, then shallower paths.
+                    foreach (var match in matches
+                        .OrderBy(p => string.Equals(Path.GetDirectoryName(p), modelDir, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                        .ThenBy(p => p.Length))
+                    {
+                        var full = Path.GetFullPath(match);
+                        RecordInput(full);
+                        if (seen.Add(full)) yield return full;
+                    }
+                }
+                else if (Directory.Exists(streamDirectory))
+                {
+                    RecordInput(Path.Combine(streamDirectory, fileName));
+                }
             }
         }
     }
@@ -2129,32 +2334,33 @@ public static partial class Program
         var requested = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void addName(string? name)
+        void addWithArchiveParents(string? name)
         {
             if (string.IsNullOrWhiteSpace(name)) return;
             if (seen.Add(name)) requested.Add(name);
+
+            var nextParent = name;
+            var guard = 0;
+            while (!string.IsNullOrWhiteSpace(nextParent) && archive.ParentRelationships.TryGetValue(NormalizeTextureLookupKey(nextParent), out var parentName))
+            {
+                if (!seen.Add(parentName)) break;
+                requested.Add(parentName);
+                nextParent = parentName;
+                guard += 1;
+                if (guard > 12) break;
+            }
         }
 
         if (context != null)
         {
             foreach (var txdName in context.EnumerateRequestedTxdNames())
             {
-                addName(txdName);
-
-                var nextParent = txdName;
-                var guard = 0;
-                while (!string.IsNullOrWhiteSpace(nextParent) && archive.ParentRelationships.TryGetValue(NormalizeTextureLookupKey(nextParent), out var parentName))
-                {
-                    if (!seen.Add(parentName)) break;
-                    requested.Add(parentName);
-                    nextParent = parentName;
-                    guard += 1;
-                    if (guard > 12) break;
-                }
+                addWithArchiveParents(txdName);
             }
         }
 
-        addName("vehshare");
+        addWithArchiveParents(GetInputModelStem(inputPath));
+        addWithArchiveParents("vehshare");
         return requested;
     }
 
@@ -2725,6 +2931,10 @@ public static partial class Program
             {
                 library.ByName[key] = entry;
             }
+            if (texture.NameHash != 0 && !library.ByHash.ContainsKey(texture.NameHash))
+            {
+                library.ByHash[texture.NameHash] = entry;
+            }
         }
     }
 
@@ -2873,6 +3083,16 @@ public static partial class Program
         if (!string.IsNullOrWhiteSpace(lookupName) && textureLibrary.ByName.TryGetValue(NormalizeTextureLookupKey(lookupName), out var named))
         {
             return named;
+        }
+
+        var nameHash = textureBase.NameHash;
+        if (nameHash == 0 && !string.IsNullOrWhiteSpace(textureBase.Name))
+        {
+            nameHash = JenkHash.GenHash(textureBase.Name.Trim().ToLowerInvariant());
+        }
+        if (nameHash != 0 && textureLibrary.ByHash.TryGetValue(nameHash, out var hashed))
+        {
+            return hashed;
         }
 
         return null;
@@ -3534,6 +3754,7 @@ public sealed class TextureLibrary
     public List<ExportedTextureEntry> Entries { get; } = new();
     public Dictionary<Texture, ExportedTextureEntry> ByInstance { get; } = new();
     public Dictionary<string, ExportedTextureEntry> ByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<uint, ExportedTextureEntry> ByHash { get; } = new();
     public HashSet<string> UsedRelativePaths { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -3551,12 +3772,16 @@ public sealed class VehicleTextureContext
     public string ModelName { get; }
     public string CurrentTxdName { get; set; }
     public string ResourceRoot { get; }
-    public string ResidentTxd { get; private set; } = string.Empty;
+    public List<string> ResidentTxds { get; } = new();
     public Dictionary<string, string> Relationships { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public void AddResidentTxd(string? txdName)
     {
-        if (!string.IsNullOrWhiteSpace(txdName)) ResidentTxd = txdName.Trim();
+        var trimmed = txdName?.Trim();
+        if (!string.IsNullOrWhiteSpace(trimmed) && !ResidentTxds.Any(item => string.Equals(item, trimmed, StringComparison.OrdinalIgnoreCase)))
+        {
+            ResidentTxds.Add(trimmed);
+        }
     }
 
     public void AddRelationship(string? child, string? parent)
@@ -3571,20 +3796,26 @@ public sealed class VehicleTextureContext
     public IEnumerable<string> EnumerateRequestedTxdNames()
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(CurrentTxdName) && seen.Add(CurrentTxdName)) yield return CurrentTxdName;
 
-        var next = CurrentTxdName;
-        var guard = 0;
-        while (!string.IsNullOrWhiteSpace(next) && Relationships.TryGetValue(next, out var parent))
+        IEnumerable<string> walk(string? start)
         {
-            if (!seen.Add(parent)) break;
-            yield return parent;
-            next = parent;
-            guard += 1;
-            if (guard > 12) break;
+            var next = start;
+            var guard = 0;
+            while (!string.IsNullOrWhiteSpace(next) && guard <= 12)
+            {
+                if (!seen.Add(next)) break;
+                yield return next;
+                next = Relationships.TryGetValue(next, out var parent) ? parent : null;
+                guard += 1;
+            }
         }
 
-        if (!string.IsNullOrWhiteSpace(ResidentTxd) && seen.Add(ResidentTxd)) yield return ResidentTxd;
+        foreach (var name in walk(CurrentTxdName)) yield return name;
+        foreach (var name in walk(ModelName)) yield return name;
+        foreach (var resident in ResidentTxds)
+        {
+            foreach (var name in walk(resident)) yield return name;
+        }
     }
 }
 

@@ -4,6 +4,8 @@
 
 import { changeCrop, wipeSplit } from "./kit-shoot.js";
 import { contactSheetLayout, sheetCellSize } from "./eup-export.js";
+import { finalizeRecordedVideoBlob } from "./mp4-container.js";
+import { encodeFramesToMp4 } from "./video-encoder.js";
 
 // Output images use the Cortex paper and ink, not the app theme, so they look
 // the same whichever theme the user exported from.
@@ -196,6 +198,38 @@ export async function recordCycleVideo({ items, width, height, mimeType, seconds
     ctx.drawImage(item.image, 0, 0, width, height);
     ctx.globalAlpha = 1;
   };
+  const drawAtTime = (elapsed) => {
+    const index = Math.min(items.length - 1, Math.floor(elapsed / secondsPer));
+    const into = elapsed - index * secondsPer;
+    draw(index, 1);
+    const next = index + 1;
+    if (next < items.length && into > secondsPer - fade) draw(next, (into - (secondsPer - fade)) / fade);
+    const shown = next < items.length && into > secondsPer - fade / 2 ? next : index;
+    drawSlip(ctx, { x: margin, y: height - margin - 80 * scale, title: items[shown].title, detail: items[shown].detail, scale });
+  };
+  const total = items.length * secondsPer;
+  const totalFrames = Math.max(1, Math.round(total * fps));
+  if (!mimeType || /mp4/i.test(mimeType)) {
+    try {
+      const encoded = await encodeFramesToMp4({
+        width,
+        height,
+        fps,
+        count: totalFrames,
+        bitrate: Math.round(width * height * fps * 0.25),
+        renderFrame: (frameIndex) => {
+          drawAtTime(frameIndex / fps);
+          return canvas;
+        },
+        isCancelled,
+      });
+      if (encoded === null) return null;
+      if (!encoded.unsupported) return encoded.blob;
+    } catch (error) {
+      if (isCancelled?.()) return null;
+      console.warn("[kit-shoot] WebCodecs MP4 encode failed, falling back to MediaRecorder:", error);
+    }
+  }
   const stream = canvas.captureStream(fps);
   const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.round(width * height * fps * 0.25) });
   const chunks = [];
@@ -213,20 +247,13 @@ export async function recordCycleVideo({ items, width, height, mimeType, seconds
   try {
     draw(0, 1);
     recorder.start(250);
-    const total = items.length * secondsPer;
     // A timer, not animation frames, drives playback: frames pause in a
     // minimised window and the recording would never end.
     await new Promise((resolve) => {
       const start = performance.now();
       const step = () => {
         const elapsed = (performance.now() - start) / 1000;
-        const index = Math.min(items.length - 1, Math.floor(elapsed / secondsPer));
-        const into = elapsed - index * secondsPer;
-        draw(index, 1);
-        const next = index + 1;
-        if (next < items.length && into > secondsPer - fade) draw(next, (into - (secondsPer - fade)) / fade);
-        const shown = next < items.length && into > secondsPer - fade / 2 ? next : index;
-        drawSlip(ctx, { x: margin, y: height - margin - 80 * scale, title: items[shown].title, detail: items[shown].detail, scale });
+        drawAtTime(elapsed);
         if (isCancelled?.()) cancelled = true;
         if (cancelled || recorderError || elapsed >= total) {
           resolve();
@@ -243,7 +270,8 @@ export async function recordCycleVideo({ items, width, height, mimeType, seconds
   }
   if (cancelled) return null;
   if (recorderError) throw recorderError;
-  const blob = new Blob(chunks, { type: mimeType });
-  if (blob.size === 0) throw new Error("The recorder produced no video data");
+  const rawBlob = new Blob(chunks, { type: mimeType });
+  if (rawBlob.size === 0) throw new Error("The recorder produced no video data");
+  const { blob } = await finalizeRecordedVideoBlob(rawBlob, mimeType, { fallbackFps: fps });
   return blob;
 }

@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef } from "react";
+import { FileUp, FolderOpen, RefreshCw, X } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Toggle } from "./ui/toggle";
-import { Slider } from "./workspace/parts";
+import { FileCard, SelectField, Slider } from "./workspace/parts";
 import { beatsPerSecond, DEFAULT_HAZE, normalizeLightSwitches, sequencerPattern, SEQUENCER_STEPS } from "../lib/emergency-lights.js";
 import { elsRunning, elsSwitchBlocks } from "../lib/els-lights.js";
 import { MISS_PATTERN_KEYS, MISS_PATTERN_LABELS } from "../lib/els-vcf.js";
+import { formatSirenOptionLabel } from "../lib/siren-source.js";
 import "./VehicleLightsPanel.css";
 
 // Light preview controls for a loaded vehicle. Every control writes the light
@@ -205,7 +208,103 @@ function ElsRows({ els }) {
   );
 }
 
-export default function VehicleLightsPanel({ lights, onChange, modelLights, setting, sirenStatus, getTime, ulc = null, ulcPath = "", ulcError = "", extrasPlan, extrasState, onExtrasStateChange, showPattern = true, els = null, active = true }) {
+function SirenSourceSection({ controls, sirenDisabledReason = "" }) {
+  const {
+    selection,
+    sirenSource,
+    customCarcols,
+    pickError = "",
+    reloading = false,
+    onPickCarcols,
+    onReloadCarcols,
+    onSelectSetting,
+    onClear,
+  } = controls;
+  const options = selection?.options || [];
+  const showPicker = options.length > 1
+    || (options.length === 1 && !selection.setting)
+    || selection?.origin === "file";
+  const isCustomFile = sirenSource?.mode === "file";
+  const errorText = pickError || (customCarcols?.error && customCarcols.error !== sirenDisabledReason ? customCarcols.error : "");
+  return (
+    <div className="vl-source">
+      {selection?.statusHint ? (
+        <p className={cx("vl-muted", selection.unlinked && "vl-source-warn")}>{selection.statusHint}</p>
+      ) : null}
+      {errorText ? <p className="vl-muted vl-source-error">{errorText}</p> : null}
+      {showPicker ? (
+        <SelectField label="Siren setting">
+          <Select
+            value={selection.setting ? String(selection.setting.id) : ""}
+            onValueChange={(value) => onSelectSetting?.(Number(value))}
+          >
+            <SelectTrigger aria-label="Siren setting">
+              <SelectValue placeholder="Choose a siren setting…" />
+            </SelectTrigger>
+            <SelectContent>
+              {options.map((entry) => (
+                <SelectItem key={entry.id} value={String(entry.id)}>
+                  {formatSirenOptionLabel(entry)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SelectField>
+      ) : null}
+      {isCustomFile ? (
+        <FileCard
+          path={sirenSource.path}
+          actions={(
+            <>
+              <button
+                type="button"
+                className="cx-icon-btn"
+                onClick={onReloadCarcols}
+                disabled={reloading}
+                aria-label="Reload carcols.meta"
+                title="Reload carcols.meta from disk"
+              >
+                <RefreshCw aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="cx-icon-btn"
+                onClick={onPickCarcols}
+                aria-label="Change carcols.meta"
+                title="Choose another carcols.meta"
+              >
+                <FolderOpen aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="cx-icon-btn"
+                onClick={onClear}
+                aria-label="Use resource carcols.meta"
+                title="Clear file and use resource carcols.meta"
+              >
+                <X aria-hidden="true" />
+              </button>
+            </>
+          )}
+        />
+      ) : !selection?.setting ? (
+        <button type="button" className="cx-btn lv-btn-sm vl-source-btn" onClick={onPickCarcols}>
+          <FileUp aria-hidden="true" />
+          Load carcols.meta…
+        </button>
+      ) : (
+        <div className="vl-source-links">
+          <button type="button" className="lv-link" onClick={onPickCarcols}>Load another carcols.meta…</button>
+          {sirenSource?.mode === "resource" ? (
+            <button type="button" className="lv-link" onClick={onClear}>Reset to default</button>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function VehicleLightsPanel({ lights, onChange, modelLights, setting, sirenStatus, getTime, ulc = null, ulcPath = "", ulcError = "", extrasPlan, extrasState, onExtrasStateChange, showPattern = true, els = null, sirenSourceControls = null, active = true }) {
   const switches = normalizeLightSwitches(lights?.switches);
   // While ELS drives this vehicle, its stage runs the sirens, not the toggle.
   const elsLive = Boolean(els?.enabled && els.draft);
@@ -264,15 +363,20 @@ export default function VehicleLightsPanel({ lights, onChange, modelLights, sett
       <div className="vl-rows">
         {els && (els.draft || els.enabled) ? <ElsRows els={els} /> : null}
         {elsLive ? null : (
-          <Row label="Sirens" hint={sirenDisabledReason || (setting?.name ? `${setting.name} · id ${setting.id}` : `id ${setting.id}`)}>
-            <Toggle
-              checked={switches.sirens && !sirenDisabledReason}
-              onChange={(value) => setSwitch("sirens", value)}
-              ariaLabel="Sirens"
-              disabled={Boolean(sirenDisabledReason)}
-              title={sirenDisabledReason || "Run the carcols siren pattern"}
-            />
-          </Row>
+          <>
+            <Row label="Sirens" hint={sirenDisabledReason || (setting?.name ? `${setting.name} · id ${setting.id}` : `id ${setting.id}`)}>
+              <Toggle
+                checked={switches.sirens && !sirenDisabledReason}
+                onChange={(value) => setSwitch("sirens", value)}
+                ariaLabel="Sirens"
+                disabled={Boolean(sirenDisabledReason)}
+                title={sirenDisabledReason || "Run the carcols siren pattern"}
+              />
+            </Row>
+            {sirenSourceControls && meshSirens.size > 0 ? (
+              <SirenSourceSection controls={sirenSourceControls} sirenDisabledReason={sirenDisabledReason} />
+            ) : null}
+          </>
         )}
         {ulc?.park.enabled ? (
           <Row label="Vehicle" hint="ULC switches park and drive patterns">

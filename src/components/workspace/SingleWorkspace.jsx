@@ -513,8 +513,20 @@ export default function SingleWorkspace({ s, viewer, overlays }) {
     : { tone: "warn", text: "No paint material found, so the livery covers every mesh." };
   const paintTitle = onPaint && !hasModel ? "Load a model and the livery is placed on its paint material automatically." : undefined;
   const glassOption = !hasModel ? "Detected glass" : s.windowLiveryTarget ? `Detected: ${s.windowStatusLabel}` : "Detected: none found";
-  const watchTone = s.watchStatus === "watching" ? "live" : s.watchStatus === "error" ? "error" : "idle";
-  const watchLabel = s.watchStatus === "watching" ? "Live reload on" : s.watchStatus === "error" ? "Live reload failed" : "Live reload idle";
+  const watchTone = s.watchStatus === "watching"
+    ? "live"
+    : s.watchStatus === "missing"
+      ? "warn"
+      : s.watchStatus === "error"
+        ? "error"
+        : "idle";
+  const watchLabel = s.watchStatus === "watching"
+    ? "Live reload on"
+    : s.watchStatus === "missing"
+      ? "File moved or renamed — pick it again"
+      : s.watchStatus === "error"
+        ? "Live reload failed"
+        : "Live reload idle";
 
   // Rotation fixes the model, not the camera, so it stays on the bottom bar
   // when Settings moves the camera presets into the panel.
@@ -599,7 +611,7 @@ export default function SingleWorkspace({ s, viewer, overlays }) {
               <p className={`lv-slot-note is-${watchTone}`}>
                 <span className="lv-dot" aria-hidden="true" />
                 {watchLabel}
-                {s.lastUpdate ? <span className="lv-slot-time">{s.lastUpdate}</span> : null}
+                {s.lastUpdate && s.watchStatus !== "missing" ? <span className="lv-slot-time">{s.lastUpdate}</span> : null}
               </p>
             ) : null}
             {isVehicle ? <Facts label="The model's own textures"><GameTextures s={s} /></Facts> : null}

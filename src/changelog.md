@@ -1,3 +1,27 @@
+version: 6.5.3
+date: 2026-12-01
+> Fixes Listing Shoot and Studio MP4 clips showing the wrong length (~3 s) or failing to open in DaVinci Resolve, and eliminates false missing-texture and missing-part errors on working vehicles.
+
+## Fixed
+- Listing Shoot & Studio MP4 video exports | Listing Shoot turntable and night-lights clips, Kit Shoot cycles, Prop Studio turntables, and Photo Mode dolly clips now encode strict 30 fps Constant Frame Rate H.264 into standard progressive FastStart MP4 files with exact durations and 1-second keyframes so they open cleanly in DaVinci Resolve, TikTok, and desktop players. Any fallback MediaRecorder MP4 (including EUP Studio recordings) is automatically remuxed into a standard progressive FastStart MP4.
+- False missing-texture & missing-part errors on working vehicles | Model loading now discovers `vehicles.meta` and `gtxd.meta` anywhere in a vehicle resource outside `stream/`, searches nested `stream/` folders for vehicle and parent `.ytd` dictionaries, preserves multiple `residentTxd` parents, walks base-game parent chains even without a local `vehicles.meta`, and resolves embedded and hash-only texture references. Vehicle Meta and Pack Doctor also scan nested `.ytd` and embedded `.yft` textures, recognize bare `sign_N` liveries, stop flagging mod-kit livery vehicles without `FLAG_HAS_LIVERY`, and index `.ydr` mod-kit parts alongside `.yft`.
+
+---
+
+version: 6.5.2
+date: 2026-11-30
+> Fixes Photoshop `.psd` liveries showing as plain white after renaming or re-saving, plus Photo Mode custom liveries, Saved Vehicles, automatic siren extras/ULC/ELS, and standalone `carcols.meta` siren picking.
+
+## New
+- Photo Mode custom liveries & drag-and-drop | Pick any loose `.png`, `.psd`, `.pdn`, `.dds`, `.jpg`, `.webp`, `.tga`, `.tif`, `.avif` or `.ai` image from the vehicle's Livery section—or drop it straight onto the viewfinder—to apply a custom livery without repacking a `.ytd`, with inline Reload, Replace and Remove actions.
+- Standalone & unlinked `carcols.meta` siren picker | Vehicle and Photo Mode Lights panels now let you pick unlinked siren settings found in a resource's `carcols.meta` or open any standalone `carcols.meta` directly via Load carcols.meta….
+- Photo Mode siren extras, ULC, ELS & Saved Vehicles | Turning on Emergency lights in Photo Mode automatically enables siren-bearing extras, honours `ulc.lua` patterns and buttons, supports ELS VCFs (V8 stages/switches and MISS-ELS patterns), and Add to set → Vehicles now includes a Saved tab for your Vehicle workspace presets.
+
+## Fixed
+- Photoshop `.psd` liveries rendering plain white after rename or Save As | PSDs saved without Maximize Compatibility now composite their visible layers (with masks, clipping, groups and blend modes) instead of showing Photoshop's blank white placeholder, opaque PSDs with extra alpha/selection channels no longer turn invisible, the texture cache checks on-disk size and timestamp before reusing cached textures (and re-picking the same file reloads it), and Windows live reload handles case-only renames and warns when a watched file is moved or renamed.
+
+---
+
 version: 6.5.1
 date: 2026-11-29
 > Pick your GTA V Legacy folder directly from Settings or any game-file warning, expanded auto-detection across FiveM, Steam, Epic Games and Rockstar, and clearer, self-explanatory Settings copy throughout.

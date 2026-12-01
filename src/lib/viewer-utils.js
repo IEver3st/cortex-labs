@@ -12,6 +12,7 @@ import { normalizeVehiclePaint, paintDisplayColor } from "./vehicle-paint.js";
 import { parseDDSAsync } from "./dds";
 import { createWorkerClient } from "./worker-client.js";
 import { selectPdnImage } from "./pdn-reader.js";
+import { decodePsdImage } from "./psd-composite.js";
 import {
   updateFlyLookQuaternion,
   updateFlyMovementVector,
@@ -947,7 +948,9 @@ export async function loadBlobTexture(blob, { flipY = true, textureLoader = null
   const loader = textureLoader || new THREE.TextureLoader();
   const url = URL.createObjectURL(blob);
   try {
-    return await new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
+    const texture = await new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
+    texture.flipY = flipY;
+    return texture;
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -960,11 +963,23 @@ export function disposeTexture(texture) {
   texture.dispose?.();
 }
 
-export async function loadTextureFromPath(texturePath, textureLoader, renderer) {
+export async function loadTextureFromPath(texturePath, textureLoader, renderer, { flipY = true, throwOnError = false } = {}) {
   if (!texturePath) return null;
 
   let bytes = null;
-  try { bytes = await readFile(texturePath); } catch { return null; }
+  try {
+    bytes = await readFile(texturePath);
+  } catch (error) {
+    if (throwOnError) {
+      const name = String(texturePath).split(/[\\/]/).pop() || texturePath;
+      const msg = String(error?.message || error || "");
+      if (/forbidden|not allowed|permission|denied|scope/i.test(msg)) {
+        throw new Error(`Couldn't read ${name} after restart (file access wasn't granted for this drive). Pick it again to reload.`);
+      }
+      throw new Error(`Couldn't read ${name}: ${msg || "file unavailable"}`);
+    }
+    return null;
+  }
 
   const extension = getFileExtension(texturePath);
   const signature = sniffTextureSignature(bytes);
@@ -972,7 +987,7 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer) 
 
   const applySettings = (texture) => {
     texture.colorSpace = THREE.SRGBColorSpace;
-    if (!texture.isCompressedTexture && !texture.userData?.ddsDecoded && !texture.userData?.flipBaked) texture.flipY = true;
+    if (!texture.isCompressedTexture && !texture.userData?.ddsDecoded && !texture.userData?.flipBaked) texture.flipY = flipY;
     texture.wrapS = THREE.RepeatWrapping;
     texture.wrapT = THREE.RepeatWrapping;
     texture.needsUpdate = true;
@@ -988,11 +1003,11 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer) 
 
   const loadNative = async () => {
     const mime = signature.mime || getTextureMimeType(extension) || "application/octet-stream";
-    return loadBlobTexture(new Blob([bytes], { type: mime }), { flipY: true, textureLoader });
+    return loadBlobTexture(new Blob([bytes], { type: mime }), { flipY, textureLoader });
   };
 
   const loadDdsCustom = async () => {
-    const tex = await parseDDSAsync(buffer, { renderer });
+    const tex = await parseDDSAsync(buffer, { renderer, flipY });
     if (!tex) throw new Error("Custom DDS parser returned null");
     return tex;
   };
@@ -1009,7 +1024,20 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer) 
 
   const loadTga = async () => {
     const loader = new TGALoader();
-    if (typeof loader.parse === "function") return loader.parse(buffer);
+    if (typeof loader.parse === "function") {
+      const parsed = loader.parse(buffer);
+      if (parsed?.isTexture) return parsed;
+      if (!parsed?.data || !parsed.width || !parsed.height) throw new Error("TGA decode returned empty image data.");
+      // TGALoader.parse returns a plain RGBA descriptor with top-down rows;
+      // wrap it in a real DataTexture so Three.js and texture.clone() work.
+      const texture = new THREE.DataTexture(parsed.data, parsed.width, parsed.height, THREE.RGBAFormat);
+      texture.generateMipmaps = parsed.generateMipmaps !== false;
+      texture.minFilter = parsed.minFilter || THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.flipY = flipY;
+      texture.needsUpdate = true;
+      return texture;
+    }
     const blob = new Blob([bytes], { type: "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     try {
@@ -1070,16 +1098,24 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer) 
   attempts.push(loadNative);
 
   let texture = null;
+  let lastError = null;
   for (const attempt of attempts) {
     try {
       texture = await attempt();
       if (texture) break;
     } catch (error) {
       if (error?.type === "unsupported-bit-depth" || error?.type === "incomplete-file") throw error;
+      lastError = error;
       /* continue */
     }
   }
-  if (!texture) return null;
+  if (!texture) {
+    if (throwOnError) {
+      const name = String(texturePath).split(/[\\/]/).pop() || texturePath;
+      throw new Error(`Couldn't decode ${name}${lastError?.message ? `: ${lastError.message}` : "."}`);
+    }
+    return null;
+  }
   applySettings(texture);
   return texture;
 }
@@ -1499,6 +1535,17 @@ function getPsdWorkerClient() {
   return psdWorkerClient;
 }
 
+function createMainThreadCanvas(width, height) {
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+  if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(width, height);
+  return null;
+}
+
 async function decodePsdCompositeViaWorker(bytes) {
   const client = getPsdWorkerClient();
   if (!client) return null;
@@ -1509,8 +1556,13 @@ async function decodePsdCompositeViaWorker(bytes) {
   const width = Number(result?.width || 0);
   const height = Number(result?.height || 0);
   if (!data || width <= 0 || height <= 0) return null;
+  const view = data instanceof Uint8ClampedArray
+    ? data
+    : ArrayBuffer.isView(data)
+      ? new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8ClampedArray(data);
   return {
-    imageData: { width, height, data: data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data.buffer || data) },
+    imageData: { width, height, data: view },
     bitsPerChannel: result.bitsPerChannel,
   };
 }
@@ -1525,7 +1577,8 @@ export async function loadPsdTexture(bytes) {
   }
   if (isTruncatedPsd(bytes)) throw incompletePsdError();
 
-  // Preferred: only the merged composite, decoded in a worker.
+  // Preferred: merged composite (or layer composite when Maximize Compatibility
+  // was off), decoded in a worker.
   try {
     const workerResult = await decodePsdCompositeViaWorker(bytes);
     if (workerResult?.imageData) {
@@ -1536,26 +1589,12 @@ export async function loadPsdTexture(bytes) {
     console.warn("[PSD] Worker decode failed, decoding on the main thread:", error);
   }
 
-  // Fallback: full read on the main thread (also covers a missing composite).
+  // Fallback: main-thread decode with the same Maximize Compatibility and
+  // extra-alpha handling.
   const { readPsd } = await import("ag-psd");
-  let psd = null;
-  try {
-    psd = readPsd(bytes, { skipThumbnail: true, skipLayerImageData: true });
-  } catch {
-    psd = null;
-  }
-  if (!psd?.canvas && !psd?.imageData) {
-    psd = readPsd(bytes, { skipThumbnail: true });
-  }
-  const canvas = psd?.canvas;
-  if (canvas && typeof canvas.getContext === "function") {
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.premultiplyAlpha = false;
-    return texture;
-  }
-  const imageData = psd?.imageData;
-  if (imageData) {
-    const texture = createPsdTexture(imageData, psd?.bitsPerChannel);
+  const decoded = decodePsdImage(bytes, readPsd, { createCanvas: createMainThreadCanvas });
+  if (decoded?.data && decoded.width > 0 && decoded.height > 0) {
+    const texture = createPsdTexture({ width: decoded.width, height: decoded.height, data: decoded.data }, decoded.bitsPerChannel);
     if (texture) return texture;
   }
   throw new Error("PSD parsed but no image data found.");
@@ -1580,17 +1619,11 @@ export async function decodePsdRgba(bytes) {
   }
   if (!imageData) {
     const { readPsd } = await import("ag-psd");
-    let psd = null;
-    try {
-      psd = readPsd(bytes, { skipThumbnail: true, skipLayerImageData: true });
-    } catch {
-      psd = null;
+    const decoded = decodePsdImage(bytes, readPsd, { createCanvas: createMainThreadCanvas });
+    if (decoded?.data && decoded.width > 0 && decoded.height > 0) {
+      bitsPerChannel = decoded.bitsPerChannel;
+      imageData = { width: decoded.width, height: decoded.height, data: decoded.data };
     }
-    if (!psd?.canvas && !psd?.imageData) psd = readPsd(bytes, { skipThumbnail: true });
-    bitsPerChannel = psd?.bitsPerChannel;
-    imageData = psd?.imageData
-      || psd?.canvas?.getContext?.("2d")?.getImageData(0, 0, psd.canvas.width, psd.canvas.height)
-      || null;
   }
   const normalized = normalizePsdImageData(imageData, bitsPerChannel);
   if (!normalized) throw new Error("the PSD holds no merged image; save it with Maximize Compatibility on");

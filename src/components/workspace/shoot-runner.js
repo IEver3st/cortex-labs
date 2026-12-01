@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import appMeta from "../../../package.json";
 import { pickVideoType } from "../../lib/eup-export.js";
+import { isWebCodecsAvailable } from "../../lib/video-encoder.js";
 import { resolveModSelection } from "../../lib/vehicle-modkits.js";
 import {
   BUILD_ANGLES,
@@ -46,9 +47,12 @@ export const IDLE_PROGRESS = Object.freeze({ current: 0, total: 0, label: "" });
 const INTERIOR_SLOT = /^VMT_(INTERIOR\d|SEATS|STEERING|KNOB|PLAQUE|ICE)$/;
 
 export function supportedVideoType() {
-  if (typeof MediaRecorder === "undefined" || typeof HTMLCanvasElement === "undefined") return null;
-  if (typeof HTMLCanvasElement.prototype.captureStream !== "function") return null;
-  return pickVideoType((type) => MediaRecorder.isTypeSupported(type));
+  if (typeof HTMLCanvasElement === "undefined") return null;
+  if (typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function") {
+    const picked = pickVideoType((type) => MediaRecorder.isTypeSupported(type));
+    if (picked) return picked;
+  }
+  return isWebCodecsAvailable() ? { mimeType: "video/mp4", extension: "mp4" } : null;
 }
 
 export function abortError(message = "The shoot was cancelled") {

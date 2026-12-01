@@ -24,6 +24,8 @@ import {
 import { lensToFov, litObjectIds } from "../../lib/photo-mode.js";
 import { pickVideoType } from "../../lib/eup-export.js";
 import { normalizeRecordingSize } from "../../lib/viewer-recording.js";
+import { finalizeRecordedVideoBlob } from "../../lib/mp4-container.js";
+import { encodeFramesToMp4, isWebCodecsAvailable } from "../../lib/video-encoder.js";
 import { onViewerControlsChange, previewPixelRatio, readViewerControls } from "../../lib/preview-detail.js";
 
 // Pointer travel (px) under which a press and release counts as a click.
@@ -690,11 +692,11 @@ const PhotoViewport = forwardRef(function PhotoViewport(
     const state = stateRef.current;
     if (!state) throw new Error("The viewfinder isn't ready yet.");
     if (!Array.isArray(shots) || shots.length < 2) throw new Error("Save at least two views for a camera dolly clip.");
-    if (typeof MediaRecorder === "undefined" || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
+    const canMediaRecord = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function";
+    const format = canMediaRecord ? pickVideoType((type) => MediaRecorder.isTypeSupported(type)) : null;
+    if (!format && !isWebCodecsAvailable()) {
       throw new Error("Video recording isn't supported in this runtime.");
     }
-    const format = pickVideoType((type) => MediaRecorder.isTypeSupported(type));
-    if (!format) throw new Error("No supported video encoder is available.");
     const size = normalizeRecordingSize(width, height);
     if (!size) throw new Error("Invalid video size.");
 
@@ -736,6 +738,60 @@ const PhotoViewport = forwardRef(function PhotoViewport(
       if (state.bloom) resizeBloomPipeline(state.bloom, size.width, size.height, 1);
       state.stage.resize();
 
+      const startedAt = performance.now();
+      const drawFrame = (i) => {
+        const u = i / (totalFrames - 1);
+        const scaled = u * segments;
+        const seg = Math.min(segments - 1, Math.floor(scaled));
+        const localT = scaled - seg;
+        const eased = localT * localT * (3 - 2 * localT);
+        const a = shots[seg];
+        const b = shots[seg + 1];
+        vPosA.fromArray(a.position);
+        vPosB.fromArray(b.position);
+        vTgtA.fromArray(a.target);
+        vTgtB.fromArray(b.target);
+        camera.position.lerpVectors(vPosA, vPosB, eased);
+        controls.target.lerpVectors(vTgtA, vTgtB, eased);
+        const lensA = Number(a.lens) || 35;
+        const lensB = Number(b.lens) || 35;
+        camera.fov = croppedOutputFov(lensToFov(lensA + (lensB - lensA) * eased), viewAspect, outAspect);
+        camera.updateProjectionMatrix();
+        controls.update();
+        if (i > 0 && callbacksRef.current.onStep?.(1 / fps, startedAt + (i * 1000) / fps)) {
+          state.shadowMapCache.invalidate();
+        }
+        state.draw();
+      };
+
+      try {
+        const encoded = await encodeFramesToMp4({
+          width: size.width,
+          height: size.height,
+          fps,
+          count: totalFrames,
+          bitrate: Math.round(size.width * size.height * fps * 0.25),
+          renderFrame: (i) => {
+            drawFrame(i);
+            return renderer.domElement;
+          },
+          onProgress: (fraction) => onProgress?.({ current: Math.round(fraction * totalFrames), total: totalFrames }),
+          isCancelled: () => Boolean(signal?.aborted),
+        });
+        if (encoded === null) {
+          const err = new Error("Dolly clip cancelled.");
+          err.name = "AbortError";
+          throw err;
+        }
+        if (!encoded.unsupported) {
+          return { bytes: encoded.bytes, extension: "mp4" };
+        }
+      } catch (error) {
+        if (error?.name === "AbortError" || signal?.aborted) throw error;
+        console.warn("[photo-video] WebCodecs MP4 encode failed, falling back to MediaRecorder:", error);
+      }
+
+      if (!format) throw new Error("No supported video encoder is available.");
       const stream = renderer.domElement.captureStream(0);
       const track = stream.getVideoTracks()[0];
       const recorder = new MediaRecorder(stream, {
@@ -756,28 +812,7 @@ const PhotoViewport = forwardRef(function PhotoViewport(
       try {
         for (let i = 0; i < totalFrames; i += 1) {
           if (signal?.aborted || recorderError) break;
-          const u = i / (totalFrames - 1);
-          const scaled = u * segments;
-          const seg = Math.min(segments - 1, Math.floor(scaled));
-          const localT = scaled - seg;
-          const eased = localT * localT * (3 - 2 * localT);
-          const a = shots[seg];
-          const b = shots[seg + 1];
-          vPosA.fromArray(a.position);
-          vPosB.fromArray(b.position);
-          vTgtA.fromArray(a.target);
-          vTgtB.fromArray(b.target);
-          camera.position.lerpVectors(vPosA, vPosB, eased);
-          controls.target.lerpVectors(vTgtA, vTgtB, eased);
-          const lensA = Number(a.lens) || 35;
-          const lensB = Number(b.lens) || 35;
-          camera.fov = croppedOutputFov(lensToFov(lensA + (lensB - lensA) * eased), viewAspect, outAspect);
-          camera.updateProjectionMatrix();
-          controls.update();
-          if (i > 0 && callbacksRef.current.onStep?.(1 / fps, performance.now())) {
-            state.shadowMapCache.invalidate();
-          }
-          state.draw();
+          drawFrame(i);
           track?.requestFrame?.();
           onProgress?.({ current: i + 1, total: totalFrames });
           await new Promise((resolve) => setTimeout(resolve, Math.max(8, Math.round(1000 / fps))));
@@ -793,9 +828,10 @@ const PhotoViewport = forwardRef(function PhotoViewport(
         throw err;
       }
       if (recorderError) throw recorderError;
-      const blob = new Blob(chunks, { type: format.mimeType });
-      if (!blob.size) throw new Error("The video recorder produced no data.");
-      return { bytes: new Uint8Array(await blob.arrayBuffer()), extension: format.extension };
+      const rawBlob = new Blob(chunks, { type: format.mimeType });
+      if (!rawBlob.size) throw new Error("The video recorder produced no data.");
+      const { bytes } = await finalizeRecordedVideoBlob(rawBlob, format.mimeType, { fallbackFps: fps });
+      return { bytes, extension: format.extension };
     } finally {
       state.recording = false;
       if (state.disposed) return;

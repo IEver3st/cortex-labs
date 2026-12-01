@@ -361,12 +361,14 @@ export default function MultiWorkspace({ s, viewer, overlays }) {
           {selected ? <SelectedVehicle s={s} slot={selected} index={selectedIndex} /> : null}
 
           {liveFiles && s.isTauriRuntime ? (
-            <SlotNote tone={s.watchStatus === "watching" ? "live" : s.watchStatus === "error" ? "error" : "idle"}>
+            <SlotNote tone={s.watchStatus === "watching" ? "live" : s.watchStatus === "missing" ? "warn" : s.watchStatus === "error" ? "error" : "idle"}>
               {s.watchStatus === "watching"
                 ? "Liveries reload when you save them"
-                : s.watchStatus === "error"
-                  ? "Couldn't watch the livery files for changes"
-                  : "Live reload is idle"}
+                : s.watchStatus === "missing"
+                  ? "A livery file was moved or renamed — pick it again"
+                  : s.watchStatus === "error"
+                    ? "Couldn't watch the livery files for changes"
+                    : "Live reload is idle"}
             </SlotNote>
           ) : null}
         </div>

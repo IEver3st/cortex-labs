@@ -18,6 +18,10 @@ import {
   normalizeObjectLight,
   PHOTO_SPOTLIGHT_LIMIT,
   vehicleClassLabel,
+  isCustomLiveryPath,
+  normalizeCustomLivery,
+  photoVehicleFromSaved,
+  resolvePhotoVehicleLightsState,
 } from "./photo-mode.js";
 
 test("lens focal length maps to the full-frame vertical field of view", () => {
@@ -142,4 +146,150 @@ test("object spotlights default on, keep valid settings and light at most the ca
   const lit = litObjectIds(objects);
   assert.equal(lit.length, PHOTO_SPOTLIGHT_LIMIT);
   assert.ok(!lit.includes("o0") && !lit.includes("o1"));
+});
+
+test("custom livery normalization accepts supported image formats and drops invalid paths", () => {
+  assert.equal(isCustomLiveryPath("C:\\liveries\\lspd.png"), true);
+  assert.equal(isCustomLiveryPath("C:\\liveries\\lspd.PSD"), true);
+  assert.equal(isCustomLiveryPath("C:\\liveries\\lspd.pdn"), true);
+  assert.equal(isCustomLiveryPath("C:\\liveries\\lspd.dds"), true);
+  assert.equal(isCustomLiveryPath("C:\\liveries\\police.yft"), false);
+  assert.deepEqual(normalizeCustomLivery({ path: "D:\\art\\patrol.png", stamp: 1234.9 }), { path: "D:\\art\\patrol.png", stamp: 1234 });
+  assert.deepEqual(normalizeCustomLivery("D:\\art\\patrol.psd"), { path: "D:\\art\\patrol.psd", stamp: 0 });
+  assert.equal(normalizeCustomLivery({ path: "D:\\art\\bad.exe" }), null);
+});
+
+test("saved vehicles convert cleanly into Photo Mode vehicles with paint, livery, mods, extras and plate", () => {
+  const converted = photoVehicleFromSaved({
+    id: "veh-1",
+    name: "LSPD Explorer",
+    modelPath: "D:\\cars\\fpiu25.yft",
+    paint: { primary: { color: "#101820", finish: "metallic" } },
+    mods: { kitName: "fpiu25_kit", mods: { VMT_SPOILER: 2 } },
+    livery: 3,
+    texturePath: "D:\\art\\lspd_patrol.psd",
+    extras: { motion: "park", buttons: [4], overrides: { 1: true, 2: false } },
+    plate: { style: 4, text: "LSPD 01" },
+  });
+  assert.equal(converted.kind, "vehicle");
+  assert.equal(converted.source, "file");
+  assert.equal(converted.label, "LSPD Explorer");
+  assert.equal(objectLabel(normalizePhotoObject(converted)), "LSPD Explorer");
+  assert.deepEqual(converted.vehicle.customLivery, { path: "D:\\art\\lspd_patrol.psd", stamp: 0 });
+  assert.deepEqual(converted.vehicle.mods, { kit: "fpiu25_kit", slots: { VMT_SPOILER: 2 } });
+  assert.equal(converted.vehicle.livery, 3);
+  assert.deepEqual(converted.vehicle.extras, { 1: true });
+  assert.deepEqual(converted.vehicle.extrasDisabled, [2]);
+  assert.deepEqual(converted.vehicle.ulc, { motion: "park", buttons: [4] });
+  assert.equal(converted.vehicle.plate.text, "LSPD 01");
+  assert.equal(photoVehicleFromSaved({ modelPath: "D:\\old\\car.dff" }), null);
+});
+
+test("resolvePhotoVehicleLightsState auto-enables siren extras, respects manual off overrides, and supports standalone carcols and ELS", () => {
+  const siren = { id: 13, name: "police", sirens: [{ flash: true }] };
+  const baseObj = normalizePhotoObject({
+    kind: "vehicle",
+    source: "file",
+    path: "D:\\cars\\police.yft",
+    vehicle: { lights: { sirens: true } },
+  });
+
+  // Auto-enables siren-carrying extra 1 when emergency lights are on.
+  const auto = resolvePhotoVehicleLightsState({
+    object: baseObj,
+    setup: { modelName: "police", sirenSetting: siren, linkedSirenId: 13, availableSirens: [siren] },
+    availableExtras: [1, 2],
+    lightExtras: { 1: { sirens: [1, 2], steady: false } },
+  });
+  assert.equal(auto.sirenSelection.setting, siren);
+  assert.deepEqual(auto.extrasPlan.on, [1]);
+  assert.equal(auto.extrasPlan.reasons[1], "Siren lights");
+
+  // Manual off override keeps extra 1 off even while emergency lights run, while autoPlan keeps the baseline.
+  const overridden = resolvePhotoVehicleLightsState({
+    object: { ...baseObj, vehicle: { ...baseObj.vehicle, extrasDisabled: [1] } },
+    setup: { modelName: "police", sirenSetting: siren, linkedSirenId: 13, availableSirens: [siren] },
+    availableExtras: [1, 2],
+    lightExtras: { 1: { sirens: [1, 2], steady: false } },
+  });
+  assert.deepEqual(overridden.extrasPlan.on, []);
+  assert.deepEqual(overridden.autoPlan.on, [1]);
+
+  // ELS mode without a loaded VCF forces carcols sirens off so hidden sirens never flash.
+  const elsMissing = resolvePhotoVehicleLightsState({
+    object: {
+      ...baseObj,
+      vehicle: { ...baseObj.vehicle, lights: { ...baseObj.vehicle.lights, sirens: true }, els: { mode: "els", vcfPath: "" } },
+    },
+    setup: { modelName: "police", sirenSetting: siren, linkedSirenId: 13, availableSirens: [siren] },
+    elsData: { path: "", config: null, pack: null, linkedEnabled: false },
+    availableExtras: [1, 2],
+    lightExtras: { 1: { sirens: [1, 2], steady: false } },
+  });
+  assert.equal(elsMissing.elsEnabled, true);
+  assert.equal(elsMissing.elsLive, null);
+  assert.equal(elsMissing.elsActive, false);
+  assert.equal(elsMissing.effectiveSirenSetting, null);
+  assert.equal(elsMissing.effectiveSwitches.sirens, false);
+  assert.deepEqual(elsMissing.extrasPlan.on, []);
+  assert.deepEqual(elsMissing.autoPlan.on, []);
+
+  // Standalone carcols.meta file resolves cleanly without a resource setting.
+  const customFile = resolvePhotoVehicleLightsState({
+    object: {
+      ...baseObj,
+      vehicle: { ...baseObj.vehicle, sirenSource: { mode: "file", path: "C:\\dl\\carcols.meta", settingId: null } },
+    },
+    setup: { modelName: "police", sirenSetting: null, linkedSirenId: null, availableSirens: [] },
+    carcolsFile: { path: "C:\\dl\\carcols.meta", status: "ready", sirens: [siren], error: "" },
+    availableExtras: [1],
+    lightExtras: { 1: { sirens: [1], steady: false } },
+  });
+  assert.equal(customFile.sirenSelection.origin, "file");
+  assert.equal(customFile.sirenSelection.setting, siren);
+  assert.deepEqual(customFile.extrasPlan.on, [1]);
+
+  // ELS mode activates when selected with a parsed VCF.
+  const elsConfig = {
+    dialect: "els-v8",
+    lights: [{ kind: "extra", id: 1, controlled: true, color: "red" }],
+    v8: {
+      primary: { format: "leds", preset: 1 },
+      secondary: { format: "leds", preset: 1 },
+      warning: { format: "leds", preset: 1 },
+      misc: {},
+    },
+  };
+  const elsState = resolvePhotoVehicleLightsState({
+    object: {
+      ...baseObj,
+      vehicle: { ...baseObj.vehicle, els: { mode: "els", vcfPath: "C:\\els\\police.xml", preview: { stage: 3 } } },
+    },
+    elsData: { path: "C:\\els\\police.xml", config: elsConfig, pack: null, linkedEnabled: true },
+    availableExtras: [1],
+  });
+  assert.equal(elsState.elsEnabled, true);
+  assert.equal(elsState.elsActive, true);
+  assert.equal(elsState.elsLive.config, elsConfig);
+});
+
+test("legacy pre-ELS scenes keep carcols mode while new vehicles default to auto and preserve reload stamps", () => {
+  // Older saved vehicle (has vehicle settings, no `els` property) stays on carcols so ELS folders can't change its look.
+  const legacy = normalizeVehicleSettings({
+    paint: { primary: { color: "#112233", finish: "metallic" } },
+    lights: { sirens: true },
+  });
+  assert.equal(legacy.els.mode, "carcols");
+
+  // Brand-new vehicle and explicit auto keep auto discovery.
+  const fresh = normalizeVehicleSettings({});
+  assert.equal(fresh.els.mode, "auto");
+
+  // Reload stamps survive normalization for both standalone carcols.meta and ELS VCFs.
+  const stamped = normalizeVehicleSettings({
+    sirenSource: { mode: "file", path: "D:\\mods\\carcols.meta", settingId: 13, stamp: 1700001111.7 },
+    els: { mode: "els", vcfPath: "D:\\els\\police.xml", vcfStamp: 1700002222.4 },
+  });
+  assert.equal(stamped.sirenSource.stamp, 1700001111);
+  assert.equal(stamped.els.vcfStamp, 1700002222);
 });

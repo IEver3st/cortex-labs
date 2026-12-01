@@ -220,15 +220,19 @@ export function listVehicleModkits(resourceMeta, modelName, { textEntries } = {}
   };
 }
 
-/** Maps lower-case file stems to `.yft` paths. The first path for a stem wins. */
+/** Maps lower-case file stems to `.yft`/`.ydr` paths (`.yft` wins over `.ydr`; first path wins ties). */
 export function indexModelFiles(paths) {
   const index = new Map();
   for (const path of paths || []) {
     if (typeof path !== "string") continue;
-    const match = /([^\\/]+)\.yft$/i.exec(path);
+    const match = /([^\\/]+)\.(yft|ydr)$/i.exec(path);
     if (!match) continue;
     const stem = match[1].toLowerCase();
-    if (!index.has(stem)) index.set(stem, path);
+    const isYft = match[2].toLowerCase() === "yft";
+    const existing = index.get(stem);
+    if (!existing || (isYft && /\.ydr$/i.test(existing))) {
+      index.set(stem, path);
+    }
   }
   return index;
 }

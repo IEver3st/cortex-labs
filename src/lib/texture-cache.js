@@ -29,6 +29,49 @@ export function getTextureCacheKey(path, flipY) {
   return `${path.toString()}::${flipY ? "fy" : "nf"}`;
 }
 
+/**
+ * Compact disk fingerprint from a Tauri `stat()` result (`size` + `mtime`),
+ * or "" when stat metadata is unavailable. Used so a file edited, overwritten,
+ * or replaced by a rename while unwatched never serves a stale cached texture.
+ */
+export function buildTextureFileFingerprint(info) {
+  if (!info || typeof info !== "object") return "";
+  const size = Number(info.size);
+  if (!Number.isFinite(size) || size < 0) return "";
+  const rawMtime = info.mtime;
+  let mtimeMs = NaN;
+  if (rawMtime instanceof Date) {
+    mtimeMs = rawMtime.getTime();
+  } else if (typeof rawMtime === "number") {
+    mtimeMs = rawMtime;
+  } else if (typeof rawMtime === "string" && rawMtime.trim()) {
+    mtimeMs = Date.parse(rawMtime);
+  }
+  if (!Number.isFinite(mtimeMs)) return "";
+  return `${Math.floor(size)}:${Math.floor(mtimeMs)}`;
+}
+
+/**
+ * Decides whether a cached GPU texture for `key` can be reused without reading
+ * disk. Requires both reload-token agreement AND an exact on-disk fingerprint
+ * match so files modified or renamed over a cached path always reload.
+ */
+export function isTextureCacheFresh({
+  cached,
+  seen = null,
+  token = 0,
+  cacheGeneration = 0,
+  fingerprint = "",
+} = {}) {
+  if (!cached) return false;
+  if (seen && seen.token !== token && !(cacheGeneration > seen.generation)) {
+    return false;
+  }
+  const cachedFingerprint = cached.userData?.fileFingerprint || "";
+  if (!fingerprint || !cachedFingerprint) return false;
+  return cachedFingerprint === fingerprint;
+}
+
 export function estimateTextureBytes(texture) {
   const image = texture?.image;
   if (!image) return 0;

@@ -4,7 +4,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Car, FolderOpen, Loader2, Lamp, Search, User, X } from "lucide-react";
 import { BODY_PRESETS, CLOTHING_PRESETS, bodyPresetsFor } from "../../lib/eup.js";
 import { isGtaFolderError, openGtaFolderDialog, subscribeGtaFolderChanged } from "../../lib/gta-folder.js";
-import { PHOTO_MODEL_EXTENSIONS, canonicalVehicleClass, filterGameVehicles, vehicleClassLabel } from "../../lib/photo-mode.js";
+import {
+  PHOTO_MODEL_EXTENSIONS,
+  canonicalVehicleClass,
+  filterGameVehicles,
+  isCustomLiveryPath,
+  photoVehicleFromSaved,
+  vehicleClassLabel,
+} from "../../lib/photo-mode.js";
+import { SAVED_VEHICLES_EVENT, loadSavedVehicles, savedVehicleFileName } from "../../lib/saved-vehicles.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 
 const KINDS = [
@@ -36,13 +44,27 @@ function titleCase(value) {
   return String(value || "").toLowerCase().replace(/(^|[\s_-])([a-z])/g, (match, gap, letter) => gap + letter.toUpperCase());
 }
 
+function savedVehicleSummary(entry) {
+  const file = savedVehicleFileName(entry.modelPath);
+  const modCount = Object.keys(entry.mods?.mods || {}).length;
+  const hasCustomLivery = isCustomLiveryPath(entry.texturePath);
+  return [
+    file,
+    hasCustomLivery ? "Custom livery" : entry.livery != null ? `Livery ${entry.livery}` : "",
+    modCount ? `${modCount} ${modCount === 1 ? "mod" : "mods"}` : "",
+    entry.plate?.text ? entry.plate.text : "",
+  ].filter(Boolean).join(" · ");
+}
+
 /**
- * Picks what to put on set: a base-game vehicle, a freemode ped, a game prop,
- * or the user's own vehicle or prop file. `onAdd` receives a partial scene
- * object; the page places and loads it.
+ * Picks what to put on set: a base-game vehicle, a saved vehicle from Vehicle
+ * mode, a freemode ped, a game prop, or the user's own vehicle or prop file.
+ * `onAdd` receives a partial scene object; the page places and loads it.
  */
 export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd, onClose }) {
   const [kind, setKind] = useState(initialKind);
+  const [vehicleTab, setVehicleTab] = useState("game");
+  const [savedVehicles, setSavedVehicles] = useState(() => loadSavedVehicles().vehicles.filter((entry) => /\.yft$/i.test(entry.modelPath)));
   const [query, setQuery] = useState("");
   const [vehicleClass, setVehicleClass] = useState(ALL_CLASSES);
   const [vehicles, setVehicles] = useState({ status: "idle", list: [], error: "" });
@@ -52,6 +74,12 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
   const [body, setBody] = useState(BODY_PRESETS.male[0].id);
   const [outfit, setOutfit] = useState(CLOTHING_PRESETS.male[0].id);
   const searchRef = useRef(null);
+
+  useEffect(() => {
+    const refresh = () => setSavedVehicles(loadSavedVehicles().vehicles.filter((entry) => /\.yft$/i.test(entry.modelPath)));
+    window.addEventListener(SAVED_VEHICLES_EVENT, refresh);
+    return () => window.removeEventListener(SAVED_VEHICLES_EVENT, refresh);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -122,6 +150,14 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
     () => filterGameVehicles(vehicles.list, { query, vehicleClass: vehicleClass === ALL_CLASSES ? "" : vehicleClass }),
     [query, vehicleClass, vehicles.list],
   );
+  const matchingSaved = useMemo(() => {
+    const tokens = String(query).trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return savedVehicles;
+    return savedVehicles.filter((entry) => {
+      const hay = `${entry.name} ${savedVehicleFileName(entry.modelPath)} ${savedVehicleFileName(entry.texturePath)}`.toLowerCase();
+      return tokens.every((token) => hay.includes(token));
+    });
+  }, [query, savedVehicles]);
 
   const pickFile = async () => {
     const extensions = PHOTO_MODEL_EXTENSIONS[kind];
@@ -226,7 +262,30 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
             </footer>
           </div>
         ) : (
-          <div className="pm-dialog-body pm-add-browse">
+          <div className={`pm-dialog-body pm-add-browse ${kind === "vehicle" ? "has-subtabs" : ""}`}>
+            {kind === "vehicle" ? (
+              <div className="lv-seg pm-add-subtabs" role="radiogroup" aria-label="Vehicle source">
+                {[
+                  { id: "game", label: "Game vehicles" },
+                  { id: "saved", label: savedVehicles.length ? `Saved (${savedVehicles.length})` : "Saved" },
+                ].map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={vehicleTab === option.id}
+                    className={`lv-seg-btn ${vehicleTab === option.id ? "is-on" : ""}`}
+                    onClick={() => {
+                      setVehicleTab(option.id);
+                      setQuery("");
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
             <div className="pm-add-search">
               <label className="pm-search">
                 <Search aria-hidden="true" />
@@ -235,12 +294,16 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
                   type="search"
                   value={query}
                   spellCheck={false}
-                  placeholder={kind === "vehicle" ? "Search by model, name or make" : "Search props, e.g. cone, barrier"}
-                  aria-label={kind === "vehicle" ? "Search vehicles" : "Search props"}
+                  placeholder={
+                    kind === "vehicle"
+                      ? (vehicleTab === "saved" ? "Search saved vehicles" : "Search by model, name or make")
+                      : "Search props, e.g. cone, barrier"
+                  }
+                  aria-label={kind === "vehicle" ? (vehicleTab === "saved" ? "Search saved vehicles" : "Search vehicles") : "Search props"}
                   onChange={(event) => setQuery(event.target.value)}
                 />
               </label>
-              {kind === "vehicle" && classes.length ? (
+              {kind === "vehicle" && vehicleTab === "game" && classes.length ? (
                 <Select value={vehicleClass} onValueChange={setVehicleClass}>
                   <SelectTrigger className="pm-class-select" aria-label="Vehicle class"><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -256,6 +319,30 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
             <div className="pm-results custom-scrollbar" role="listbox" aria-label="Results">
               {!desktop ? (
                 <p className="pm-results-note">Reading the game files needs the desktop app.</p>
+              ) : kind === "vehicle" && vehicleTab === "saved" ? (
+                savedVehicles.length === 0 ? (
+                  <p className="pm-results-note">No saved vehicles yet. Save a setup in the Vehicle workspace to reuse its paint, livery, mods and plate here.</p>
+                ) : matchingSaved.length === 0 ? (
+                  <p className="pm-results-note">No saved vehicle matches.</p>
+                ) : (
+                  matchingSaved.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="option"
+                      aria-selected="false"
+                      className="pm-result"
+                      title={entry.modelPath}
+                      onClick={() => {
+                        const partial = photoVehicleFromSaved(entry);
+                        if (partial) onAdd(partial);
+                      }}
+                    >
+                      <span className="pm-result-name">{entry.name}</span>
+                      <span className="pm-result-meta">{savedVehicleSummary(entry)}</span>
+                    </button>
+                  ))
+                )
               ) : kind === "vehicle" ? (
                 vehicles.status === "loading" ? (
                   <p className="pm-results-note"><Loader2 className="pm-spin" aria-hidden="true" />Reading the vehicle list from the game files…</p>
@@ -326,11 +413,13 @@ export default function AddToSetDialog({ initialKind = "vehicle", desktop, onAdd
 
             <footer className="pm-add-foot">
               <span className="pm-add-count">
-                {kind === "vehicle" && vehicles.status === "ready"
-                  ? `${Math.min(matchingVehicles.length, VEHICLE_ROW_LIMIT)} of ${matchingVehicles.length}${matchingVehicles.length > VEHICLE_ROW_LIMIT ? ", refine the search" : ""}`
-                  : kind === "prop" && props.status === "ready"
-                    ? `${props.list.length} of ${props.total}`
-                    : ""}
+                {kind === "vehicle" && vehicleTab === "saved"
+                  ? `${matchingSaved.length} of ${savedVehicles.length} saved`
+                  : kind === "vehicle" && vehicles.status === "ready"
+                    ? `${Math.min(matchingVehicles.length, VEHICLE_ROW_LIMIT)} of ${matchingVehicles.length}${matchingVehicles.length > VEHICLE_ROW_LIMIT ? ", refine the search" : ""}`
+                    : kind === "prop" && props.status === "ready"
+                      ? `${props.list.length} of ${props.total}`
+                      : ""}
               </span>
               <button type="button" className="cx-btn lv-btn-sm" onClick={pickFile} disabled={!desktop}>
                 <FolderOpen aria-hidden="true" />

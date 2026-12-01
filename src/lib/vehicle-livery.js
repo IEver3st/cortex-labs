@@ -9,7 +9,7 @@
 // exact and no material is recompiled after its first overlay.
 
 import * as THREE from "three";
-import { resolveManifestAssetPath, selectNativeMaterialBindings } from "./native-material-plan.js";
+import { resolveManifestAssetPath, resolvePaintLayerSlot, selectNativeMaterialBindings } from "./native-material-plan.js";
 
 export const LIVERY_SIGN = /^(.+)_sign_(\d+)$/i;
 // The paint shaders' livery slot: a second diffuse texture mixed over the paint.
@@ -17,6 +17,28 @@ const LIVERY_OVERLAY_PARAM = /^diffusesampler2$/i;
 
 export function liveryOverlayBinding(mesh) {
   return (mesh?.userData?.nativeMaterial?.textureBindings || []).find((binding) => LIVERY_OVERLAY_PARAM.test(binding?.paramName || "")) || null;
+}
+
+function isPrimaryPaintMesh(mesh) {
+  const native = mesh?.userData?.nativeMaterial;
+  const material = mesh?.userData?.nativeMaterialObject;
+  if (!native || material?.userData?.nativeDepthOnly) return false;
+  const profile = material?.userData?.nativeProfile;
+  const shader = String(native.shaderName || "").toLowerCase();
+  const isPaint = profile ? profile === "paint" : /^vehicle_paint\d/.test(shader);
+  return isPaint && resolvePaintLayerSlot(native) === "primary";
+}
+
+/** True when at least one mesh can take a custom livery image (sign, livery slot, or primary paint). */
+export function hasLiveryTarget(meshes) {
+  for (const mesh of meshes || []) {
+    if (mesh?.userData?.nativeMaterialObject?.userData?.nativeDepthOnly) continue;
+    if (liveryOverlayBinding(mesh)) return true;
+    const bindings = selectNativeMaterialBindings(mesh?.userData?.nativeMaterial);
+    if (LIVERY_SIGN.test(bindings.overlay?.textureName || "") || LIVERY_SIGN.test(bindings.baseColor?.textureName || "")) return true;
+    if (isPrimaryPaintMesh(mesh)) return true;
+  }
+  return false;
 }
 
 /** The `<prefix>` of the first `<prefix>_sign_N` a mesh binds, lower-cased, or "". */
@@ -71,11 +93,16 @@ function createClearTexture() {
 }
 
 /**
- * Applies a livery to a vehicle's native materials. `apply(meshes, { sign,
- * mod })` restores the model's own livery first, then shows `mod` (a mod kit
- * livery texture) in the livery slot of every paint material that has one, or
- * else `sign` wherever the model binds a `_sign_N` texture. Textures passed in
- * stay owned by the caller; the override clones them per UV set.
+ * Applies a livery to a vehicle's native materials. `apply(meshes, { custom,
+ * mod, sign })` restores the model's own livery first, then applies the highest
+ * precedence source:
+ * 1. `custom`: user-picked loose image file, painted on livery/sign slots (or
+ *    falling back to primary paint meshes when the model has no sign slot).
+ * 2. `mod`: mod kit livery texture (`VMT_LIVERY_MOD`) in the paint livery slot.
+ * 3. `sign`: `_sign_N` texture wherever the model binds a livery sign.
+ * Textures passed in stay owned by the caller; the override clones them per UV
+ * set. Returns `{ count, fallback }` where `fallback` is true when custom
+ * projected onto primary paint because the model had no livery/sign slot.
  * `forget()` drops what it remembered without restoring, for when the native
  * materials were replaced underneath it. Takes native-materials' overlay setter
  * so this module loads without the DDS and Tauri stack (Node tests).
@@ -99,9 +126,14 @@ export function createLiveryOverride(setNativeOverlayTexture) {
     return texture;
   };
 
-  const remember = (mesh, material) => {
+  const remember = (mesh, material, overlayUvSet = null) => {
     if (originals.has(material)) return;
-    originals.set(material, { mesh, map: material.map, overlay: material.userData.nativeOverlayMap || null });
+    originals.set(material, {
+      mesh,
+      map: material.map,
+      overlay: material.userData.nativeOverlayMap || null,
+      overlayUvSet,
+    });
   };
 
   const disposeClones = () => {
@@ -111,12 +143,14 @@ export function createLiveryOverride(setNativeOverlayTexture) {
 
   const restore = () => {
     for (const [material, original] of originals) {
-      if (material.map !== original.map) {
+      // Only restore slots still holding one of our own clones; if native
+      // streaming wrote a real texture into the slot meanwhile, keep it.
+      if (clones.has(material.map) && material.map !== original.map) {
         material.map = original.map;
         material.needsUpdate = true;
       }
-      if (material.userData.nativeOverlayMap && material.userData.nativeOverlayMap !== original.overlay) {
-        const uvSet = selectNativeMaterialBindings(original.mesh.userData.nativeMaterial).overlay?.uvSet ?? 0;
+      if (clones.has(material.userData.nativeOverlayMap) && material.userData.nativeOverlayMap !== original.overlay) {
+        const uvSet = original.overlayUvSet ?? selectNativeMaterialBindings(original.mesh.userData.nativeMaterial).overlay?.uvSet ?? 0;
         clearOverlay ||= createClearTexture();
         setNativeOverlayTexture(material, original.mesh, original.overlay || clearOverlay, uvSet);
       }
@@ -125,37 +159,85 @@ export function createLiveryOverride(setNativeOverlayTexture) {
     disposeClones();
   };
 
-  const apply = (meshes, { sign = null, mod = null } = {}) => {
+  const apply = (meshes, { custom = null, mod = null, sign = null } = {}) => {
     restore();
+    let count = 0;
+    let fallback = false;
+    if (custom) {
+      for (const mesh of meshes) {
+        const material = mesh.userData.nativeMaterialObject;
+        if (!material || material.userData?.nativeDepthOnly) continue;
+        const slot = liveryOverlayBinding(mesh);
+        if (slot) {
+          const uvSet = slot.uvSet ?? 0;
+          remember(mesh, material, uvSet);
+          if (setNativeOverlayTexture(material, mesh, clone(custom, uvSet, material.userData.nativeOverlayMap || material.map), uvSet)) count += 1;
+          continue;
+        }
+        const bindings = selectNativeMaterialBindings(mesh.userData.nativeMaterial);
+        if (LIVERY_SIGN.test(bindings.overlay?.textureName || "")) {
+          const uvSet = bindings.overlay.uvSet ?? 0;
+          remember(mesh, material, uvSet);
+          if (setNativeOverlayTexture(material, mesh, clone(custom, uvSet, material.userData.nativeOverlayMap || material.map), uvSet)) count += 1;
+          continue;
+        }
+        if (LIVERY_SIGN.test(bindings.baseColor?.textureName || "")) {
+          const uvSet = bindings.baseColor.uvSet ?? 0;
+          remember(mesh, material);
+          material.map = clone(custom, uvSet, material.map);
+          material.needsUpdate = true;
+          count += 1;
+        }
+      }
+      if (count === 0) {
+        for (const mesh of meshes) {
+          // Only project onto stock primary paint meshes; aftermarket mod parts
+          // without a livery slot have unrelated UVs and would smear.
+          if (mesh.userData?.isModPart) continue;
+          const material = mesh.userData.nativeMaterialObject;
+          if (!material || !isPrimaryPaintMesh(mesh)) continue;
+          const uvSet = mesh.geometry?.userData?.gtaUvSets?.[1] ? 1 : 0;
+          remember(mesh, material, uvSet);
+          if (setNativeOverlayTexture(material, mesh, clone(custom, uvSet, material.userData.nativeOverlayMap || material.map), uvSet)) count += 1;
+        }
+        fallback = count > 0;
+      }
+      return { count, fallback };
+    }
     if (mod) {
       for (const mesh of meshes) {
         const material = mesh.userData.nativeMaterialObject;
         const slot = liveryOverlayBinding(mesh);
-        if (!material || !slot) continue;
-        remember(mesh, material);
+        if (!material || !slot || material.userData?.nativeDepthOnly) continue;
         const uvSet = slot.uvSet ?? 0;
-        setNativeOverlayTexture(material, mesh, clone(mod, uvSet, material.userData.nativeOverlayMap || material.map), uvSet);
+        remember(mesh, material, uvSet);
+        if (setNativeOverlayTexture(material, mesh, clone(mod, uvSet, material.userData.nativeOverlayMap || material.map), uvSet)) count += 1;
       }
-      return;
+      return { count, fallback: false };
     }
-    if (!sign) return;
+    if (!sign) return { count: 0, fallback: false };
     for (const mesh of meshes) {
       const material = mesh.userData.nativeMaterialObject;
-      if (!material) continue;
+      if (!material || material.userData?.nativeDepthOnly) continue;
       const bindings = selectNativeMaterialBindings(mesh.userData.nativeMaterial);
       for (const role of ["baseColor", "overlay"]) {
         const binding = bindings[role];
         if (!LIVERY_SIGN.test(binding?.textureName || "")) continue;
-        remember(mesh, material);
         const uvSet = binding.uvSet ?? 0;
         if (role === "baseColor") {
+          remember(mesh, material);
           material.map = clone(sign, uvSet, material.map);
           material.needsUpdate = true;
+          count += 1;
         } else {
-          setNativeOverlayTexture(material, mesh, clone(sign, uvSet, material.userData.nativeOverlayMap || material.map), uvSet);
+          remember(mesh, material, uvSet);
+          if (setNativeOverlayTexture(material, mesh, clone(sign, uvSet, material.userData.nativeOverlayMap || material.map), uvSet)) {
+            count += 1;
+          }
         }
       }
     }
+    return { count, fallback: false };
   };
 
   return {

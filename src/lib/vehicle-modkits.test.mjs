@@ -100,9 +100,11 @@ test("resolved parts carry the bone they are fitted to, linked models from linkM
   ]);
 });
 
-test("model lookup prefers high detail files and ignores case", () => {
-  const index = indexModelFiles(["C:/a/Car_Wing.yft", "C:/b/car_wing.yft", "C:/a/car_wing_hi.yft"]);
+test("model lookup prefers high detail files, supports .ydr mod parts, and prefers .yft over .ydr", () => {
+  const index = indexModelFiles(["C:/a/Car_Wing.yft", "C:/b/car_wing.yft", "C:/a/car_wing_hi.yft", "C:/a/car_cage.ydr", "C:/a/car_hood.ydr", "C:/b/car_hood.yft"]);
   assert.equal(findModelFile(index, "CAR_WING"), "C:/a/car_wing_hi.yft");
+  assert.equal(findModelFile(index, "car_cage"), "C:/a/car_cage.ydr");
+  assert.equal(findModelFile(index, "car_hood"), "C:/b/car_hood.yft");
   assert.equal(indexModelFiles(["C:/a/Car_Wing.yft", "C:/b/car_wing.yft"]).get("car_wing"), "C:/a/Car_Wing.yft");
   assert.equal(findModelFile(index, ""), null);
 });

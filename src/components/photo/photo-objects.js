@@ -12,8 +12,10 @@ import { isHiddenByBones } from "../../lib/vehicle-modkits.js";
 import { applyFrontWheelSteering } from "../../lib/vehicle-steering.js";
 import { createPlateOverlay, findPlateMeshes } from "../../lib/license-plate-overlay.js";
 import { createEmergencyLightRig } from "../../lib/emergency-light-rig.js";
-import { anyLightOn } from "../../lib/emergency-lights.js";
-import { disposeObject } from "../../lib/viewer-utils.js";
+import { anyLightOn, summarizeVehicleLights } from "../../lib/emergency-lights.js";
+import { elsRunning } from "../../lib/els-lights.js";
+import { formatExternalFileReadError } from "../../lib/siren-source.js";
+import { disposeObject, disposeTexture, loadTextureFromPath } from "../../lib/viewer-utils.js";
 import {
   FINISHED_PAINT_KEYS,
   VEHICLE_PAINT_KEYS,
@@ -180,6 +182,9 @@ function createModelController(asset, kind) {
   if (rig) rig.reset();
   const extras = isVehicle ? getModelExtras(model) : [];
   const liveries = isVehicle ? listTextureLiveries(meshes, asset.parentTextures) : null;
+  const modelLights = isVehicle
+    ? summarizeVehicleLights(meshes.map((mesh) => mesh.userData.nativeMaterial), model.userData?.lightBones || [])
+    : null;
   const plateMeshes = isVehicle ? findPlateMeshes(model) : [];
 
   const measure = () => {
@@ -195,20 +200,23 @@ function createModelController(asset, kind) {
   measureFloor(holder, ground, measure);
 
   let native = null;
+  let texturesReady = false;
   let paint = null;
   let extrasOn = {};
   let hiddenBones = new Set();
-  // Mod parts by resolution key: { path, group, meshes, native }.
+  // Mod parts by resolution key: { path, group, meshes, native, nativeReady }.
   const modParts = new Map();
   let modRequest = 0;
-  // Livery overrides. A mod kit livery (the paint shaders' overlay slot) wins
-  // over a texture livery (`<prefix>_sign_N`); originals are restored first.
+  // Livery overrides. Precedence: custom user image > mod kit livery > texture livery (`<prefix>_sign_N`).
   const livery = {
     signNumber: null,
     signTextures: new Map(),
     modTexture: null,
     modPath: "",
+    customTexture: null,
+    customRequest: 0,
     request: 0,
+    lastResult: { count: 0, fallback: false, pending: true, custom: false },
   };
   const liveryOverride = createLiveryOverride(setNativeOverlayTexture);
   let plate = null;
@@ -216,10 +224,14 @@ function createModelController(asset, kind) {
   // switched on (its body spill lights add to every material's light count).
   const lights = { rig: null, scene: null, state: null };
 
+  const hasSteadyExtraShown = () => Boolean(modelLights?.extras)
+    && Object.entries(modelLights.extras).some(([extra, info]) => info?.steady && Boolean(extrasOn[Number(extra)]));
+
   const applyLights = () => {
     if (!isVehicle || !lights.scene || !lights.state) return;
     if (!lights.rig) {
-      if (!anyLightOn(lights.state.switches)) return;
+      const elsOn = Boolean(lights.state.els?.config) && elsRunning(lights.state.els.config, lights.state.els.preview);
+      if (!anyLightOn(lights.state.switches) && !elsOn && !hasSteadyExtraShown()) return;
       lights.rig = createEmergencyLightRig({ scene: lights.scene, model });
       if (!lights.rig) return;
     }
@@ -233,14 +245,20 @@ function createModelController(asset, kind) {
   };
 
   // A stock mesh shows when its LOD is the one shown, its extra (if any) is
-  // on, and no chosen mod turns its bone off.
+  // on, and no chosen mod turns its bone off. Keeps the flags emergency-light-rig
+  // reads when handing ELS-driven extras back.
   const applyVisibility = () => {
     for (const mesh of meshes) {
       const extra = mesh.userData.extraIndex;
       const extraOn = !Number.isInteger(extra) || Boolean(extrasOn[extra]);
       const modHidden = isHiddenByBones(mesh.userData.nativeMaterial?.boneChain, hiddenBones);
-      mesh.visible = mesh.userData.photoLodVisible !== false && extraOn && !modHidden;
+      const lodOn = mesh.userData.photoLodVisible !== false;
+      mesh.userData.nativeLodActive = lodOn;
+      mesh.userData.modHidden = modHidden;
+      mesh.userData.metaExtraVisible = extraOn;
+      mesh.visible = lodOn && extraOn && !modHidden;
     }
+    if (!lights.rig && hasSteadyExtraShown()) applyLights();
   };
   applyVisibility();
 
@@ -280,11 +298,28 @@ function createModelController(asset, kind) {
     disposeObject(part.group);
   };
 
+  const readyLiveryMeshes = () => {
+    const list = [...meshes];
+    for (const part of modParts.values()) {
+      if (part.nativeReady) list.push(...part.meshes);
+    }
+    return list;
+  };
+
   const restoreLivery = () => liveryOverride.restore();
 
   const applyLivery = () => {
+    const custom = Boolean(livery.customTexture);
+    // Wait until native textures finish streaming before touching slots so
+    // liveryOverride.remember() never snapshots in-flight stand-ins.
+    if (!texturesReady) {
+      livery.lastResult = { count: 0, fallback: false, pending: true, custom };
+      return livery.lastResult;
+    }
     const sign = livery.signNumber != null ? livery.signTextures.get(livery.signNumber) : null;
-    liveryOverride.apply(meshes, { mod: livery.modTexture, sign });
+    const result = liveryOverride.apply(readyLiveryMeshes(), { custom: livery.customTexture, mod: livery.modTexture, sign });
+    livery.lastResult = { count: result?.count || 0, fallback: Boolean(result?.fallback), pending: false, custom };
+    return livery.lastResult;
   };
 
   // A livery mod's model is a placeholder; its texture is what the game shows.
@@ -325,9 +360,14 @@ function createModelController(asset, kind) {
     nativeAvailable: asset.parser === "bridge" && asset.nativeSummary?.available,
     /** Extras the model has: [{ index, label }]. */
     extras: extras.map(({ index, label }) => ({ index, label })),
+    /** Emissive sirens, lamps and per-extra light metadata on the model, or null. */
+    modelLights,
     /** Livery texture numbers the vehicle's dictionary has (`<prefix>_sign_N`), or null. */
     liveries: liveries ? liveries.numbers : null,
     hasPlate: plateMeshes.length > 0,
+    get liveryResult() {
+      return livery.lastResult;
+    },
 
     /**
      * Loads the model's game textures. `onProgress` gets { loaded, planned,
@@ -356,14 +396,16 @@ function createModelController(asset, kind) {
         throw abortError();
       }
       native = result;
+      texturesReady = true;
       useNativeMaterials(meshes);
-      applyLivery();
+      const liveryResult = applyLivery();
       const summary = result.summary;
       return {
         loaded: summary.loadedTextureCount,
         planned: summary.plannedTextureCount,
         failed: summary.failedTextureCount,
         missing: summary.missingBindingCount,
+        liveryResult,
       };
     },
 
@@ -430,11 +472,17 @@ function createModelController(asset, kind) {
       const liveryPart = parts.find((part) => part.slotType === "VMT_LIVERY_MOD") || null;
       const wanted = new Map(parts.filter((part) => part !== liveryPart).map((part) => [part.key, part]));
       hiddenBones = new Set((resolution?.hiddenBones || []).map((bone) => String(bone).toLowerCase()));
+      let removingParts = false;
+      for (const [key, part] of modParts) {
+        if (wanted.get(key)?.path !== part.path) removingParts = true;
+      }
+      if (removingParts) restoreLivery();
       for (const [key, part] of modParts) {
         if (wanted.get(key)?.path === part.path) continue;
         disposeModPart(part);
         modParts.delete(key);
       }
+      if (removingParts) applyLivery();
       applyVisibility();
       onRender?.();
       const failed = [];
@@ -451,8 +499,11 @@ function createModelController(asset, kind) {
             if (child.isMesh) partMeshes.push(child);
           });
           pickHighestLods(partMeshes);
-          for (const mesh of partMeshes) mesh.userData.baseMaterial = mesh.material;
-          const entry = { path: part.path, group, meshes: partMeshes, native: null };
+          for (const mesh of partMeshes) {
+            mesh.userData.baseMaterial = mesh.material;
+            mesh.userData.isModPart = true;
+          }
+          const entry = { path: part.path, group, meshes: partMeshes, native: null, nativeReady: false };
           rig?.attach(group, part.bone);
           modParts.set(part.key, entry);
           gta.add(group);
@@ -462,6 +513,7 @@ function createModelController(asset, kind) {
             entry.native.dispose();
             return;
           }
+          entry.nativeReady = true;
           useNativeMaterials(partMeshes);
           onRender?.();
         } catch (error) {
@@ -494,6 +546,44 @@ function createModelController(asset, kind) {
       if (request !== livery.request) return;
       livery.signNumber = known ? number : null;
       applyLivery();
+    },
+
+    /**
+     * Loads a user-picked loose livery image (PNG/PSD/PDN/DDS/JPG/WebP/etc.)
+     * onto the vehicle's native livery/paint slot without modifying any .ytd.
+     * Pass null to clear and restore the vehicle's own livery.
+     */
+    async setCustomLivery(customLivery, { renderer } = {}) {
+      const request = ++livery.customRequest;
+      const path = customLivery?.path || "";
+      if (!path) {
+        if (livery.customTexture) {
+          restoreLivery();
+          disposeTexture(livery.customTexture);
+          livery.customTexture = null;
+        }
+        const applied = applyLivery();
+        return { ...applied, stale: false };
+      }
+      const isDds = /\.dds$/i.test(path);
+      let texture;
+      try {
+        texture = isDds
+          ? await loadNativeTextureSource(path, renderer, undefined, { checkTransparency: false })
+          : await loadTextureFromPath(path, null, renderer, { flipY: false, throwOnError: true });
+      } catch (error) {
+        if (isDds) throw new Error(formatExternalFileReadError(path, error));
+        throw error;
+      }
+      if (request !== livery.customRequest) {
+        disposeTexture(texture);
+        return { count: 0, fallback: false, pending: false, stale: true };
+      }
+      restoreLivery();
+      if (livery.customTexture) disposeTexture(livery.customTexture);
+      livery.customTexture = texture;
+      const applied = applyLivery();
+      return { ...applied, stale: false };
     },
 
     /**
@@ -557,14 +647,17 @@ function createModelController(asset, kind) {
     dispose() {
       modRequest += 1;
       livery.request += 1;
+      livery.customRequest += 1;
       holder.removeFromParent();
+      restoreLivery();
       for (const part of modParts.values()) disposeModPart(part);
       modParts.clear();
-      restoreLivery();
       for (const texture of livery.signTextures.values()) texture.dispose();
       livery.signTextures.clear();
       livery.modTexture?.dispose();
       livery.modTexture = null;
+      disposeTexture(livery.customTexture);
+      livery.customTexture = null;
       liveryOverride.dispose();
       plate?.overlay?.dispose();
       plate = null;

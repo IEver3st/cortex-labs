@@ -293,7 +293,7 @@ export default function useListingShoot({
           isCancelled: () => signal.aborted,
         });
         if (!recorded) throw abortError();
-        Object.assign(video, { frames: recorded.frames, pauses: recorded.pauses, renderSeconds: recorded.renderSeconds });
+        Object.assign(video, { frames: recorded.frames, pauses: recorded.pauses, cfr: Boolean(recorded.cfr), renderSeconds: recorded.renderSeconds });
         video.saved = await ctx.write(video.file, new Uint8Array(await recorded.blob.arrayBuffer()));
         if (!video.saved) video.error = ctx.writeErrors.at(-1)?.message || "the file couldn't be written";
       } catch (error) {

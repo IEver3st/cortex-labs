@@ -42,6 +42,7 @@ import {
   PHOTO_OBJECT_LIMIT,
   PHOTO_SHOT_LIMIT,
   STEERING_LIMIT,
+  isCustomLiveryPath,
   newObjectId,
   normalizePhotoObject,
   normalizePhotoState,
@@ -49,9 +50,10 @@ import {
   outputSize,
   photoFileName,
   placeNewObject,
+  resolvePhotoVehicleLightsState,
 } from "../lib/photo-mode.js";
 import { loadPhotoModel, loadPhotoPed } from "./photo/photo-objects.js";
-import { exportRoofClip, readVehicleModFiles, readVehicleSetup } from "./photo/photo-vehicle-setup.js";
+import { exportRoofClip, loadPhotoElsVcf, readCarcolsFile, readVehicleModFiles, readVehicleSetup } from "./photo/photo-vehicle-setup.js";
 import PhotoViewport from "./photo/PhotoViewport";
 import PhotoInspector from "./photo/PhotoInspector";
 import AddToSetDialog from "./photo/AddToSetDialog";
@@ -88,6 +90,13 @@ function errorMessage(error) {
   } catch {
     return String(error);
   }
+}
+
+function customLiveryWarning(result) {
+  if (!result || result.pending) return "";
+  if (result.count === 0) return "This model has no paint or livery surface to show the image on.";
+  if (result.fallback) return "No livery slot on this model; projected onto primary paint UVs.";
+  return "";
 }
 
 function readViewerPrefs() {
@@ -305,7 +314,16 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
                 if (signal.aborted) return;
                 entry.applied.paint = null;
                 entry.applied.livery = undefined;
-                patchRuntime(id, { textures: { state: "ready", ...summary } });
+                const currentObj = settingsRef.current.objects.find((item) => item.id === id);
+                const patch = { textures: { state: "ready", ...summary } };
+                if (currentObj?.kind === "vehicle" && currentObj.vehicle.customLivery && summary?.liveryResult?.custom) {
+                  patch.customLivery = {
+                    state: "ready",
+                    error: "",
+                    warning: customLiveryWarning(summary.liveryResult),
+                  };
+                }
+                patchRuntime(id, patch);
                 setSetupTick((tick) => tick + 1);
               },
               (error) => {
@@ -317,9 +335,24 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
           }
           if (object.kind === "vehicle") {
             entry.setup = null;
+            entry.carcolsFile = null;
+            entry.carcolsFileRequestKey = "";
+            entry.carcolsRequest = 0;
+            entry.els = null;
+            const initialVcfPath = object.vehicle?.els?.vcfPath || "";
+            const initialVcfStamp = object.vehicle?.els?.vcfStamp || 0;
+            entry.elsVcfKey = `${initialVcfPath}|${initialVcfStamp}`;
+            entry.elsRequest = 1;
             entry.modFiles = null;
             entry.modFilesPromise = null;
-            patchRuntime(id, { setup: { status: "loading" }, mods: null, plate: null });
+            patchRuntime(id, {
+              setup: { status: "loading" },
+              mods: null,
+              plate: null,
+              customLivery: null,
+              carcolsFile: null,
+              els: { status: "loading", path: initialVcfPath },
+            });
             readVehicleSetup({ object, modelPath: controller.modelPath, signal })
               .then(async (setup) => {
                 if (signal.aborted) return;
@@ -337,9 +370,15 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
                 patchRuntime(id, {
                   setup: {
                     status: "ready",
+                    modelName: setup.modelName,
                     kits: setup.kits,
                     steeringLock: setup.steeringLock,
                     sirenSetting: setup.sirenSetting,
+                    linkedSirenId: setup.linkedSirenId,
+                    availableSirens: setup.availableSirens,
+                    ulc: setup.ulc,
+                    ulcPath: setup.ulcPath,
+                    ulcError: setup.ulcError,
                     roof: controller.hasRoof,
                     roofError,
                     warnings: setup.warnings,
@@ -351,6 +390,26 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
                 if (error?.name === "AbortError" || signal.aborted) return;
                 patchRuntime(id, { setup: { status: "error", error: errorMessage(error) } });
               });
+            const initialElsReq = entry.elsRequest;
+            loadPhotoElsVcf({
+              modelPath: controller.modelPath,
+              source: object.source,
+              vcfPath: initialVcfPath,
+              signal,
+            }).then(
+              (elsData) => {
+                if (signal.aborted || entry.elsRequest !== initialElsReq) return;
+                entry.els = { status: "ready", ...(elsData || { path: "", config: null, pack: null, linkedEnabled: false }), error: "" };
+                patchRuntime(id, { els: entry.els });
+                setSetupTick((tick) => tick + 1);
+              },
+              (error) => {
+                if (error?.name === "AbortError" || signal.aborted || entry.elsRequest !== initialElsReq) return;
+                entry.els = { status: "error", path: initialVcfPath, config: null, pack: null, linkedEnabled: false, error: errorMessage(error) };
+                patchRuntime(id, { els: entry.els });
+                setSetupTick((tick) => tick + 1);
+              },
+            );
           }
         } catch (error) {
           if (error?.name === "AbortError" || signal.aborted) return;
@@ -404,10 +463,85 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
     const vehicle = object.vehicle;
     const id = object.id;
     const render = () => viewportRef.current?.requestRender();
-    if (entry.applied.extras !== vehicle.extras) {
-      controller.setExtras(vehicle.extras);
-      entry.applied.extras = vehicle.extras;
+
+    // Standalone carcols.meta loaded on demand when selected or reloaded by the user.
+    const wantCarcolsPath = vehicle.sirenSource?.mode === "file" ? vehicle.sirenSource.path : "";
+    const wantCarcolsKey = wantCarcolsPath ? `${wantCarcolsPath}|${vehicle.sirenSource?.stamp || 0}` : "";
+    if (wantCarcolsKey && entry.carcolsFileRequestKey !== wantCarcolsKey) {
+      entry.carcolsFileRequestKey = wantCarcolsKey;
+      const reqId = (entry.carcolsRequest || 0) + 1;
+      entry.carcolsRequest = reqId;
+      entry.carcolsFile = { path: wantCarcolsPath, status: "loading", sirens: [], error: "" };
+      patchRuntime(id, { carcolsFile: entry.carcolsFile });
+      readCarcolsFile(wantCarcolsPath).then(
+        (parsed) => {
+          if (entry.abort.signal.aborted || entry.carcolsRequest !== reqId) return;
+          entry.carcolsFile = { path: parsed.path, status: "ready", sirens: parsed.sirens, error: "" };
+          patchRuntime(id, { carcolsFile: entry.carcolsFile });
+          setSetupTick((tick) => tick + 1);
+        },
+        (error) => {
+          if (entry.abort.signal.aborted || entry.carcolsRequest !== reqId) return;
+          entry.carcolsFile = { path: wantCarcolsPath, status: "error", sirens: [], error: errorMessage(error) };
+          patchRuntime(id, { carcolsFile: entry.carcolsFile });
+          setSetupTick((tick) => tick + 1);
+        },
+      );
+    } else if (!wantCarcolsKey && entry.carcolsFileRequestKey) {
+      entry.carcolsFileRequestKey = "";
+      entry.carcolsRequest = (entry.carcolsRequest || 0) + 1;
+      entry.carcolsFile = null;
+      patchRuntime(id, { carcolsFile: null });
     }
+
+    // Explicit ELS VCF path change or reload (keyed on path|stamp so re-picking reloads).
+    const wantElsPath = vehicle.els?.vcfPath || "";
+    const wantElsKey = `${wantElsPath}|${vehicle.els?.vcfStamp || 0}`;
+    if (entry.elsVcfKey !== undefined && entry.elsVcfKey !== wantElsKey) {
+      entry.elsVcfKey = wantElsKey;
+      const reqId = (entry.elsRequest || 0) + 1;
+      entry.elsRequest = reqId;
+      const samePath = Boolean(wantElsPath) && entry.els?.path === wantElsPath;
+      entry.els = samePath
+        ? { ...entry.els, status: "loading", error: "" }
+        : { status: "loading", path: wantElsPath, config: null, pack: null, linkedEnabled: false, error: "" };
+      patchRuntime(id, { els: entry.els });
+      loadPhotoElsVcf({
+        modelPath: controller.modelPath,
+        source: object.source,
+        vcfPath: wantElsPath,
+        signal: entry.abort.signal,
+      }).then(
+        (elsData) => {
+          if (entry.abort.signal.aborted || entry.elsRequest !== reqId) return;
+          entry.els = { status: "ready", ...(elsData || { path: "", config: null, pack: null, linkedEnabled: false }), error: "" };
+          patchRuntime(id, { els: entry.els });
+          setSetupTick((tick) => tick + 1);
+        },
+        (error) => {
+          if (error?.name === "AbortError" || entry.abort.signal.aborted || entry.elsRequest !== reqId) return;
+          entry.els = { status: "error", path: wantElsPath, config: null, pack: null, linkedEnabled: false, error: errorMessage(error) };
+          patchRuntime(id, { els: entry.els });
+          setSetupTick((tick) => tick + 1);
+        },
+      );
+    }
+
+    const lightState = resolvePhotoVehicleLightsState({
+      object,
+      setup: entry.setup,
+      carcolsFile: entry.carcolsFile,
+      elsData: entry.els,
+      availableExtras: (controller.extras || []).map((extra) => extra.index),
+      lightExtras: controller.modelLights?.extras || {},
+    });
+
+    const extrasKey = lightState.extrasPlan.on.join(",");
+    if (entry.applied.extras !== extrasKey) {
+      controller.setExtras(Object.fromEntries(lightState.extrasPlan.on.map((index) => [index, true])));
+      entry.applied.extras = extrasKey;
+    }
+
     const lock = entry.setup?.steeringLock ?? STEERING_LIMIT;
     const steering = Math.max(-lock, Math.min(lock, vehicle.steering));
     if (entry.applied.steering !== steering) {
@@ -423,6 +557,40 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
       controller.setLivery(vehicle.livery, { renderer: viewportRef.current?.getRenderer() })
         .then(render, (error) => patchRuntime(id, { liveryError: `The livery didn't load: ${errorMessage(error)}` }));
     }
+
+    const customLivery = vehicle.customLivery;
+    const customLiveryKey = customLivery ? `${customLivery.path}|${customLivery.stamp}` : "";
+    if (entry.applied.customLivery !== customLiveryKey) {
+      entry.applied.customLivery = customLiveryKey;
+      if (!customLiveryKey) {
+        controller.setCustomLivery(null).then(render, () => {});
+        patchRuntime(id, { customLivery: null });
+      } else if (!controller.nativeAvailable) {
+        patchRuntime(id, {
+          customLivery: { state: "error", error: "Custom liveries need the CodeWalker bridge (native materials didn't load for this model).", warning: "" },
+        });
+      } else {
+        patchRuntime(id, { customLivery: { state: "loading", error: "", warning: "" } });
+        controller.setCustomLivery(customLivery, { renderer: viewportRef.current?.getRenderer() }).then(
+          (result) => {
+            if (entry.abort.signal.aborted || result?.stale || entry.applied.customLivery !== customLiveryKey) return;
+            patchRuntime(id, {
+              customLivery: {
+                state: "ready",
+                error: "",
+                warning: customLiveryWarning(result),
+              },
+            });
+            render();
+          },
+          (error) => {
+            if (entry.abort.signal.aborted || entry.applied.customLivery !== customLiveryKey) return;
+            patchRuntime(id, { customLivery: { state: "error", error: errorMessage(error), warning: "" } });
+          },
+        );
+      }
+    }
+
     const plateImage = vehicle.plate.image;
     const plateKey = controller.hasPlate
       ? `${vehicle.plate.style}|${vehicle.plate.text}|${plateImage ? `${plateImage.path}|${plateImage.stamp}` : ""}`
@@ -444,13 +612,28 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
 
     // Vehicle lights. A hidden vehicle keeps its switches but shows no light.
     const lightScene = settingsRef.current.scene;
-    const sirenSetting = entry.setup?.sirenSetting || null;
-    const lightsKey = JSON.stringify([vehicle.lights, object.hidden, lightScene.lightGlow, lightScene.lightSpill, lightScene.haze, sirenSetting?.id ?? null]);
+    const sirenSetting = lightState.effectiveSirenSetting;
+    const lightsKey = JSON.stringify([
+      lightState.effectiveSwitches,
+      object.hidden,
+      lightScene.lightGlow,
+      lightScene.lightSpill,
+      lightScene.haze,
+      sirenSetting?.id ?? null,
+      lightState.sirenSelection.origin,
+      wantCarcolsKey,
+      lightState.elsEnabled,
+      Boolean(lightState.elsLive),
+      lightState.elsLive?.config?.dialect || "",
+      entry.els?.path || "",
+      vehicle.els?.preview || null,
+    ]);
     if (entry.applied.lights !== lightsKey) {
       entry.applied.lights = lightsKey;
       controller.setLights({
         setting: sirenSetting,
-        switches: object.hidden ? null : vehicle.lights,
+        switches: object.hidden ? null : lightState.effectiveSwitches,
+        els: object.hidden ? null : lightState.elsLive,
         spill: lightScene.lightSpill > 0,
         spillStrength: lightScene.lightSpill,
         glow: lightScene.lightGlow,
@@ -465,7 +648,11 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
     if (!picked) {
       entry.applied.mods = modsKey;
       controller.setMods(null, { onRender: render });
-      patchRuntime(id, { mods: null });
+      const patch = { mods: null };
+      if (vehicle.customLivery && controller.liveryResult?.custom && !controller.liveryResult.pending) {
+        patch.customLivery = { state: "ready", error: "", warning: customLiveryWarning(controller.liveryResult) };
+      }
+      patchRuntime(id, patch);
       return;
     }
     if (!entry.setup) return;
@@ -498,8 +685,13 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
     const resolution = resolveModSelection(kit, vehicle.mods.slots, entry.modFiles.modelIndex);
     patchRuntime(id, { mods: { status: "loading", missing: resolution.missing } });
     controller.setMods(resolution, { renderer: viewportRef.current?.getRenderer(), onRender: render }).then((result) => {
-      if (!result.current) return;
-      patchRuntime(id, { mods: { status: "ready", missing: resolution.missing, failed: result.failed } });
+      if (!result.current || entry.abort.signal.aborted) return;
+      const patch = { mods: { status: "ready", missing: resolution.missing, failed: result.failed } };
+      const currentObj = settingsRef.current.objects.find((item) => item.id === id);
+      if (currentObj?.vehicle?.customLivery && controller.liveryResult?.custom && !controller.liveryResult.pending) {
+        patch.customLivery = { state: "ready", error: "", warning: customLiveryWarning(controller.liveryResult) };
+      }
+      patchRuntime(id, patch);
       render();
     });
   };
@@ -596,6 +788,9 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
       setAdding(null);
       return;
     }
+    if (isTauriRuntime && partial?.source === "file" && partial.path) {
+      invoke("allow_model_resource", { path: partial.path }).catch(() => {});
+    }
     setSettings((prev) => {
       if (prev.objects.length >= PHOTO_OBJECT_LIMIT) return prev;
       const object = normalizePhotoObject({
@@ -608,7 +803,7 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
     });
     setAdding(null);
     setInspectorTab(partial.kind === "vehicle" ? "vehicle" : "object");
-  }, [raiseAlert]);
+  }, [isTauriRuntime, raiseAlert]);
 
   const duplicateObject = useCallback((id) => {
     const source = settingsRef.current.objects.find((object) => object.id === id);
@@ -834,10 +1029,10 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
     }
   }, [dismissAlert, isTauriRuntime, raiseAlert]);
 
-  /* ── Drag and drop (.yft -> vehicle, .ydr/.ydd/.glb/.gltf -> prop) ── */
+  /* ── Drag and drop (.yft -> vehicle, .ydr/.ydd/.glb/.gltf -> prop, image -> selected vehicle livery) ── */
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
-  const [dragging, setDragging] = useState(false);
+  const [dragging, setDragging] = useState("");
   useEffect(() => {
     if (!isTauriRuntime) return undefined;
     let unlisten = null;
@@ -847,14 +1042,38 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
       .onDragDropEvent((event) => {
         if (!isActiveRef.current) return;
         const { type, paths } = event.payload || {};
-        if (type === "enter") setDragging((paths || []).some(isDropModel));
-        else if (type === "leave") setDragging(false);
-        else if (type === "drop") {
-          setDragging(false);
-          for (const path of (paths || []).filter(isDropModel)) {
+        const list = Array.isArray(paths) ? paths : [];
+        if (type === "enter") {
+          if (list.some(isDropModel)) setDragging("model");
+          else if (list.some(isCustomLiveryPath)) setDragging("livery");
+          else setDragging("");
+        } else if (type === "leave") {
+          setDragging("");
+        } else if (type === "drop") {
+          setDragging("");
+          const models = list.filter(isDropModel);
+          const images = list.filter(isCustomLiveryPath);
+          for (const path of models) {
             invoke("allow_model_resource", { path }).catch(() => {});
             const kind = /\.yft$/i.test(path) ? "vehicle" : "prop";
             addObject({ kind, source: "file", path });
+          }
+          if (images.length && !models.length) {
+            const current = settingsRef.current;
+            const target = current.objects.find((item) => item.id === current.selectedId);
+            if (target?.kind === "vehicle") {
+              updateObject(target.id, {
+                vehicle: { ...target.vehicle, customLivery: { path: images[0], stamp: Date.now() } },
+              });
+              setInspectorTab("vehicle");
+              if (images.length > 1) {
+                raiseAlert("drop-livery", "One livery per vehicle", `Applied ${splitPath(images[0]).name}. Photo Mode uses one custom livery per vehicle.`);
+              } else {
+                dismissAlert("drop-livery");
+              }
+            } else {
+              raiseAlert("drop-livery", "Select a vehicle first", "Click a vehicle on set, then drop an image to apply it as its livery.");
+            }
           }
         }
       })
@@ -867,7 +1086,7 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
       disposed = true;
       unlisten?.();
     };
-  }, [addObject, isTauriRuntime]);
+  }, [addObject, dismissAlert, isTauriRuntime, raiseAlert, updateObject]);
 
   /* ── Keyboard ── */
   useEffect(() => {
@@ -1109,7 +1328,7 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
       </aside>
 
       {/* ──── Viewfinder ──── */}
-      <section className={`lv-finder ${dragging ? "is-dragging" : ""}`} aria-label="Viewfinder">
+      <section className={`lv-finder ${dragging === "model" || (dragging === "livery" && selected?.kind === "vehicle") ? "is-dragging" : ""}`} aria-label="Viewfinder">
         <div className="lv-stage">
           {isTauriRuntime ? (
             <PhotoViewport
@@ -1217,10 +1436,26 @@ export default function PhotoModePage({ workspaceState, onStateChange, isActive,
           </div>
 
           {dragging ? (
-            <div className="lv-dropzone" aria-hidden="true">
-              <span className="cx-display">Release to add to set</span>
-              <span>Drop a .yft vehicle or a .ydr, .ydd, .glb or .gltf prop.</span>
-            </div>
+            dragging === "livery" && selected?.kind !== "vehicle" ? (
+              <div className="lv-slip pm-dropzone-warn" aria-hidden="true">
+                <strong>Select a vehicle first</strong>
+                <span>Click a vehicle on set, then drop a livery image onto it.</span>
+              </div>
+            ) : (
+              <div className="lv-dropzone" aria-hidden="true">
+                {dragging === "livery" ? (
+                  <>
+                    <span className="cx-display">Release to apply livery</span>
+                    <span>Applies onto {objectLabel(selected)} without editing its .ytd.</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="cx-display">Release to add to set</span>
+                    <span>Drop a .yft vehicle or a .ydr, .ydd, .glb or .gltf prop.</span>
+                  </>
+                )}
+              </div>
+            )
           ) : null}
 
           {hasReady ? (

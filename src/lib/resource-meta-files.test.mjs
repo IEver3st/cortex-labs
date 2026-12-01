@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listResourceModelFiles, readModelResourceMeta, readResourceTextEntries } from "./resource-meta-files.js";
+import { indexYtdFiles, listResourceModelFiles, listResourceYtdFiles, readModelResourceMeta, readResourceTextEntries } from "./resource-meta-files.js";
 import { joaat } from "./vehicle-modkits.js";
 
 
@@ -44,11 +44,11 @@ test("cancellation after a native directory read prevents subsequent file reads"
   }), { name: "AbortError" });
 });
 
-test("model discovery walks stream folders under the resource and the model folder outside it", async () => {
+test("model discovery walks stream folders for .yft and .ydr parts and the model folder outside it", async () => {
   const tree = {
     "C:/resources/mycar": [file("fxmanifest.lua"), dir("stream"), dir("node_modules")],
     "C:/resources/mycar/stream": [file("mycar.yft"), file("mycar.ytd"), dir("mods")],
-    "C:/resources/mycar/stream/mods": [file("mycar_spoiler1.YFT")],
+    "C:/resources/mycar/stream/mods": [file("mycar_spoiler1.YFT"), file("mycar_lightbar.ydr")],
     "D:/loose": [file("mycar_wing.yft")],
   };
   const { paths, errors } = await listResourceModelFiles("C:/resources/mycar", "D:\\loose\\mycar_hi.yft", {
@@ -57,9 +57,30 @@ test("model discovery walks stream folders under the resource and the model fold
   assert.deepEqual(paths, [
     "C:/resources/mycar/stream/mycar.yft",
     "C:/resources/mycar/stream/mods/mycar_spoiler1.YFT",
+    "C:/resources/mycar/stream/mods/mycar_lightbar.ydr",
     "D:/loose/mycar_wing.yft",
   ]);
   assert.equal(errors.length, 0);
+});
+
+test("texture dictionary discovery walks stream subfolders and orders the model folder first", async () => {
+  const tree = {
+    "C:/resources/pack": [file("fxmanifest.lua"), dir("stream"), dir("data")],
+    "C:/resources/pack/data": [file("vehicles.meta")],
+    "C:/resources/pack/stream": [dir("police"), dir("shared")],
+    "C:/resources/pack/stream/police": [file("police.yft"), file("police.ytd")],
+    "C:/resources/pack/stream/shared": [file("pack_shared.YTD"), file("police.ytd")],
+  };
+  const { paths, errors } = await listResourceYtdFiles("C:/resources/pack", "C:\\resources\\pack\\stream\\police\\police.yft", {
+    readDir: async (path) => { assert.ok(tree[path], path); return tree[path]; },
+  });
+  assert.equal(errors.length, 0);
+  const index = indexYtdFiles(paths, "C:/resources/pack/stream/police");
+  assert.deepEqual(index.get("police"), [
+    "C:/resources/pack/stream/police/police.ytd",
+    "C:/resources/pack/stream/shared/police.ytd",
+  ]);
+  assert.deepEqual(index.get("pack_shared"), ["C:/resources/pack/stream/shared/pack_shared.YTD"]);
 });
 
 test("model discovery reports unreadable folders and honours cancellation", async () => {

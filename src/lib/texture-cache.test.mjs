@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildTextureFileFingerprint,
   createTextureCache,
   estimateTextureBytes,
   getTextureCacheKey,
+  isTextureCacheFresh,
 } from "./texture-cache.js";
 
 function fakeTexture(width, height) {
@@ -101,4 +103,69 @@ test("releasing a texture that was never cached disposes it", () => {
   const loose = fakeTexture(4, 4);
   cache.release(loose);
   assert.equal(loose.disposed, 1);
+});
+
+test("buildTextureFileFingerprint encodes size and mtime from Date, number, or ISO string", () => {
+  assert.equal(buildTextureFileFingerprint({ size: 4096, mtime: new Date(1700000000000) }), "4096:1700000000000");
+  assert.equal(buildTextureFileFingerprint({ size: 123, mtime: 456 }), "123:456");
+  assert.equal(buildTextureFileFingerprint({ size: 10, mtime: "2026-11-30T12:00:00.000Z" }), `10:${Date.parse("2026-11-30T12:00:00.000Z")}`);
+  assert.equal(buildTextureFileFingerprint(null), "");
+  assert.equal(buildTextureFileFingerprint({ size: 100, mtime: null }), "");
+});
+
+test("isTextureCacheFresh invalidates stale files replaced or renamed over a cached path", () => {
+  const cached = fakeTexture(1024, 1024);
+  cached.userData.fileFingerprint = "5000:1000";
+
+  // Same file, same token, same fingerprint -> fresh hit.
+  assert.equal(isTextureCacheFresh({
+    cached,
+    seen: { token: 0, generation: 1 },
+    token: 0,
+    cacheGeneration: 1,
+    fingerprint: "5000:1000",
+  }), true);
+
+  // File replaced / renamed onto the same path while unwatched -> miss even with same token or new tab!
+  assert.equal(isTextureCacheFresh({
+    cached,
+    seen: { token: 0, generation: 1 },
+    token: 0,
+    cacheGeneration: 1,
+    fingerprint: "8420:2000",
+  }), false);
+  assert.equal(isTextureCacheFresh({
+    cached,
+    seen: null,
+    token: 0,
+    cacheGeneration: 1,
+    fingerprint: "8420:2000",
+  }), false);
+
+  // Explicit reload token bump forces refresh even when coarse mtime didn't change.
+  assert.equal(isTextureCacheFresh({
+    cached,
+    seen: { token: 0, generation: 1 },
+    token: 1,
+    cacheGeneration: 1,
+    fingerprint: "5000:1000",
+  }), false);
+
+  // Another viewer already refreshed the same fingerprint (higher cache generation) -> reuse.
+  assert.equal(isTextureCacheFresh({
+    cached,
+    seen: { token: 0, generation: 1 },
+    token: 1,
+    cacheGeneration: 2,
+    fingerprint: "5000:1000",
+  }), true);
+
+  // Missing stat fingerprint (e.g. file moved/deleted) never serves stale pixels.
+  assert.equal(isTextureCacheFresh({
+    cached,
+    seen: { token: 0, generation: 1 },
+    token: 0,
+    cacheGeneration: 1,
+    fingerprint: "",
+  }), false);
 });

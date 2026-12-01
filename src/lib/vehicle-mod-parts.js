@@ -33,7 +33,7 @@ export async function loadVehicleModPart(path, parentTextures, { invoke, readFil
   if (!meshes?.length) throw new Error("The mod model contains no meshes.");
   const group = buildClmeshObject(meshes);
   group.name = "mod:" + (getFileNameWithoutExtension(path) || "part");
-  group.userData.sourceFormat = "yft";
+  group.userData.sourceFormat = /\.ydr$/i.test(path) ? "ydr" : "yft";
   normalizeLoadedMeshes(group);
   group.traverse((child) => {
     if (child.isMesh) child.userData.vehicleModPart = true;

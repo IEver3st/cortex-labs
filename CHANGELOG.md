@@ -4,6 +4,41 @@ All notable changes to Cortex Studio are documented here.
 
 ---
 
+## [6.5.3] - 2026-12-01
+
+Fixes corrupted ~3-second MP4 exports across Listing Shoot and Studio video recorders (now strict-CFR FastStart MP4s compatible with DaVinci Resolve and TikTok) and eliminates false missing-texture and missing-part errors on working vehicles.
+
+### Fixed
+
+- **Listing Shoot and Studio MP4 videos showing wrong duration (~3 s) and failing to open in DaVinci Resolve** — Chromium/WebView2 `MediaRecorder` emits fragmented MP4s whose header freezes at the first ~3 s fragment with empty sample tables and jittery variable frame rates. Listing Shoot (turntable and night lights clips), Kit Shoot cycle videos, Prop Studio turntables, and Photo Mode dolly clips now encode strict Constant Frame Rate (CFR) H.264 streams via WebCodecs into standard progressive FastStart MP4 files (`ftyp` + `moov` + `mdat`) with exact movie/track durations and 1-second keyframe indexes; any `MediaRecorder` MP4 fallback (and EUP Studio video export) is automatically remuxed from fragmented MP4 into a standard progressive FastStart MP4.
+- **False missing-texture and missing-part errors on working vehicles** — Fixed multiple discovery gaps where vehicles that loaded cleanly in game reported missing textures or files:
+  - The CodeWalker bridge now discovers `vehicles.meta` and `gtxd.meta` anywhere in the vehicle resource outside `stream/` (by XML root element rather than only `*vehicles.meta` inside `data/`), searches `stream/` subfolders recursively for vehicle and parent `.ytd` dictionaries, preserves multiple `residentTxd` declarations, walks base-game parent dictionary chains even when no local `vehicles.meta` is present, and resolves embedded and hash-only texture references.
+  - Vehicle Meta and Pack Doctor now search all `stream/` subfolders and parent dictionaries for `.ytd` files, include embedded/bridge-resolved textures (such as a `<model>_sign_1` embedded in `.yft`), recognize bare `sign_N` livery textures, and avoid falsely reporting `LIVERY_TEXTURES_MISSING` on mod-kit livery vehicles without `FLAG_HAS_LIVERY`.
+  - Mod kit part discovery now indexes `.ydr` parts alongside `.yft` parts so non-breakable mods shipped as `.ydr` load cleanly instead of reporting `MODEL_MISSING`.
+
+---
+
+## [6.5.2] - 2026-11-30
+
+Fixes Photoshop `.psd` liveries rendering as plain white after renaming or re-saving, adds Photo Mode custom loose liveries, Saved Vehicles, automatic siren extras/ULC/ELS, and standalone/unlinked `carcols.meta` siren picking.
+
+### Added
+
+- **Photo Mode: custom loose livery images and drag-and-drop** — Vehicles in Photo Mode now always show a **Livery** section with a **Custom image** picker (inline **Reload**, **Replace** and **Remove** actions) supporting `.png`, `.psd`, `.pdn`, `.dds`, `.jpg`, `.webp`, `.tga`, `.tif`, `.avif` and `.ai`, plus dropping an image straight onto the viewfinder while a vehicle is selected. Applies directly to the vehicle's livery/paint slot (and mod parts that bind a livery slot) without editing any `.ytd` or using OpenIV, and persists with the scene.
+- **Vehicle and Photo Mode: standalone and unlinked `carcols.meta` siren picker** — Both **Vehicle → Meta → Lights** and **Photo Mode → Vehicle → Lights** now let you pick directly from unlinked siren settings found in the resource's `carcols.meta` (automatically previewing a single or name-matched setting with an unlinked notice) or load any standalone `carcols.meta` file via **Load carcols.meta…** with a multi-setting selector and inline reload/change/clear controls.
+- **Photo Mode: automatic siren extras, ULC and ELS support** — Toggling **Emergency lights** in Photo Mode (including restored scenes with Emergency lights enabled) now automatically switches on extras that carry siren geometry and honours `ulc.lua` drive/park patterns and buttons when present, while preserving manual Extra toggles as overrides and labelling each extra with the sirens or steady lights it carries. Photo Mode also supports ELS vehicles (auto-discovering VCFs from your resource or ELS folders, or opening any `.xml` VCF directly with ELS V8 stages/switches and MISS-ELS pattern toggles).
+- **Photo Mode: Saved vehicles in Add to set** — **Add to set → Vehicles** now includes a **Saved** tab listing vehicles saved in the Vehicle workspace so you can drop them straight onto the stage with their paint, custom livery image, mod kit, extras and license plate intact.
+
+### Fixed
+
+- **Photoshop `.psd` liveries showing as plain white after rename or Save As** — Fixed four failure modes that could leave a vehicle body plain white after renaming or re-saving a `.psd` template:
+  - PSDs saved in Photoshop with **Maximize Compatibility** turned off (`hasRealMergedData = false`, common when using **Save As** to change a filename) now composite their visible layers (respecting layer order, groups, blend modes, opacity, layer masks, clipping masks, and solid-color fill layers) instead of displaying Photoshop's blank white placeholder composite.
+  - Opaque PSDs that carry extra channels (such as a saved selection `Alpha 1` alongside an opaque Background layer) no longer treat the extra channel as transparency, which previously hid the livery over the base white body paint.
+  - The shared GPU texture cache now validates each file's on-disk `size` and `mtime` before reusing a cached texture (and re-picking the same path forces a reload), preventing a stale blank template from being served after replacing or renaming a file onto a previously loaded path or across tabs.
+  - Live-reload file watching now watches parent directories with case-insensitive path matching on Windows (surviving case-only renames and atomic Photoshop saves) and reports **File moved or renamed — pick it again** when the watched file disappears instead of staying stuck on green **Live reload on**.
+
+---
+
 ## [6.5.1] - 2026-11-29
 
 Guided GTA V Legacy folder selection with broader automatic install detection across FiveM, Steam, Epic Games, and Rockstar Games Launcher, plus clearer, self-explanatory Settings copy across every section.

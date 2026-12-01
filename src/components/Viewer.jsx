@@ -13,7 +13,12 @@ import { UV_ORIGIN_TOP, applyVertexEmissiveDim, userTextureUvAttribute } from ".
 import { getModelExtras, loadVehicleModPart, summarizeParentTextures } from "../lib/vehicle-mod-parts.js";
 import { createPartSwapAnimator, enterDelay, prefersReducedMotion, SWAP_HANDOFF_MS } from "../lib/part-swap-animation.js";
 import { parseDDSAsync } from "../lib/dds";
-import { createTextureCache, getTextureCacheKey as buildTextureCacheKey } from "../lib/texture-cache.js";
+import {
+  buildTextureFileFingerprint,
+  createTextureCache,
+  getTextureCacheKey as buildTextureCacheKey,
+  isTextureCacheFresh,
+} from "../lib/texture-cache.js";
 import { buildModelTemplateMap, buildModelTemplateSets } from "../lib/template-map";
 import { getTemplateModelPolicy } from "../lib/template-model";
 import {
@@ -73,6 +78,8 @@ import {
 import { createEmergencyLightRig } from "../lib/emergency-light-rig.js";
 import { TURNTABLE_DEFAULT_SPEED, stepTurntable, withTurntableAtRest } from "../lib/turntable.js";
 import { normalizeRecordingSize, planRecordingFrames } from "../lib/viewer-recording.js";
+import { finalizeRecordedVideoBlob } from "../lib/mp4-container.js";
+import { encodeFramesToMp4, isWebCodecsAvailable } from "../lib/video-encoder.js";
 import { normalizeModelRotation, orientModel } from "../lib/model-orientation.js";
 import { isYtdTexturePath, resolveYtdTexturePath } from "../lib/ytd-texture.js";
 import { createPlateOverlay, findPlateMeshes } from "../lib/license-plate-overlay.js";
@@ -281,14 +288,30 @@ function releaseTexture(texture) {
   textureCache.release(texture);
 }
 
-// Per-viewer memory of the reload token a cache key was last loaded at. A
-// changed token means this viewer saw a file save, so the cached texture may
-// only be reused when another viewer already refreshed it (newer generation).
-function shouldReuseCachedTexture(seenMap, key, token) {
-  const seen = seenMap.get(key);
-  if (!seen) return true;
-  if (seen.token === token) return true;
-  return textureCache.getGeneration(key) > seen.generation;
+async function readTextureFileFingerprint(path) {
+  if (!path) return "";
+  try {
+    return buildTextureFileFingerprint(await stat(path));
+  } catch {
+    return "";
+  }
+}
+
+// Reuses a cached GPU texture only when both the per-viewer reload token AND
+// the file's on-disk fingerprint (size + mtime) match, so a file overwritten
+// or replaced by a rename while unwatched (or across tabs) always reloads.
+function getFreshCachedTexture(seenMap, key, token, fingerprint) {
+  const cached = getCachedTexture(key);
+  if (!isTextureCacheFresh({
+    cached,
+    seen: seenMap ? seenMap.get(key) : null,
+    token,
+    cacheGeneration: textureCache.getGeneration(key),
+    fingerprint,
+  })) {
+    return null;
+  }
+  return cached;
 }
 
 function rememberLoadedTexture(seenMap, key, token) {
@@ -1745,7 +1768,8 @@ function ViewerComponent({
       if (!size) throw new Error("the recording size isn't valid");
       const bounds = fitRef.current?.bounds;
       if (!bounds || !modelRef.current) throw new Error("no vehicle is loaded");
-      if (typeof renderer.domElement.captureStream !== "function" || typeof MediaRecorder === "undefined") {
+      const canMediaRecord = typeof renderer.domElement.captureStream === "function" && typeof MediaRecorder !== "undefined";
+      if (!canMediaRecord && !isWebCodecsAvailable()) {
         throw new Error("this runtime can't record video");
       }
       const frames = planRecordingFrames({ fps, seconds, startYaw: spin ? startYaw : 0, turns, spin });
@@ -1799,6 +1823,39 @@ function ViewerComponent({
           lightRigRef.current?.update(shot, startedAt + frames.timeAt(index) * 1000);
           renderView(shot);
         };
+        const wantsMp4 = !mimeType || /mp4/i.test(mimeType);
+        if (wantsMp4) {
+          try {
+            const encoded = await encodeFramesToMp4({
+              width: size.width,
+              height: size.height,
+              fps: frames.fps,
+              count: frames.count,
+              bitrate: Math.round(size.width * size.height * frames.fps * 0.25),
+              renderFrame: (index) => {
+                renderPose(index);
+                return renderer.domElement;
+              },
+              onProgress,
+              isCancelled: () => session.disposed || Boolean(isCancelled?.()),
+            });
+            if (encoded === null) return null;
+            if (!encoded.unsupported) {
+              return {
+                blob: encoded.blob,
+                frames: encoded.frames,
+                fps: encoded.fps,
+                pauses: 0,
+                cfr: true,
+                renderSeconds: (performance.now() - startedAt) / 1000,
+              };
+            }
+          } catch (error) {
+            if (session.disposed || isCancelled?.()) return null;
+            console.warn("[video] WebCodecs MP4 encode failed, falling back to MediaRecorder:", error);
+          }
+        }
+        if (!canMediaRecord) throw new Error("this runtime can't record video");
         renderPose(0);
         stream = renderer.domElement.captureStream(0);
         const [track] = stream.getVideoTracks();
@@ -1878,9 +1935,10 @@ function ViewerComponent({
         await stopped;
         if (cancelled) return null;
         if (recorderError) throw recorderError;
-        const blob = new Blob(chunks, { type: mimeType });
-        if (blob.size === 0) throw new Error("the recorder produced no video data");
-        return { blob, frames: frames.count, fps: frames.fps, pauses, renderSeconds: (performance.now() - startedAt - pausedMs) / 1000 };
+        const rawBlob = new Blob(chunks, { type: mimeType });
+        if (rawBlob.size === 0) throw new Error("the recorder produced no video data");
+        const { blob } = await finalizeRecordedVideoBlob(rawBlob, mimeType, { fallbackFps: frames.fps });
+        return { blob, frames: frames.count, fps: frames.fps, pauses, cfr: false, renderSeconds: (performance.now() - startedAt - pausedMs) / 1000 };
       } finally {
         if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
         if (recorder && recorder.state !== "inactive") recorder.stop();
@@ -3099,6 +3157,7 @@ function ViewerComponent({
           lights: summarizeModelLights(object),
           licensePlates: findPlateMeshes(object).length,
           liveryTexturePrefix: findLiveryTexturePrefix(getMeshList(object).map((mesh) => mesh.userData?.textureRefs)),
+          availableTextureNames: [...new Set((object.userData?.parentTextures?.textures || []).map((texture) => texture?.name).filter(Boolean))],
           liveryTarget: liveryTarget?.value || "",
           liveryLabel: liveryTarget?.label || "",
           windowTarget: windowTarget?.value || "",
@@ -4035,9 +4094,14 @@ function ViewerComponent({
       const cacheKey = getTextureCacheKey(texturePath, flipTextureY);
       const reloadingSameFile = lastTextureRequestRef.current === cacheKey;
       lastTextureRequestRef.current = cacheKey;
-      const cached = shouldReuseCachedTexture(loadedTextureTokensRef.current, cacheKey, textureReloadToken)
-        ? getCachedTexture(cacheKey)
-        : null;
+      const fileFingerprint = await readTextureFileFingerprint(texturePath);
+      if (cancelled) return;
+      const cached = getFreshCachedTexture(
+        loadedTextureTokensRef.current,
+        cacheKey,
+        textureReloadToken,
+        fileFingerprint,
+      );
       if (cached) {
         if (cancelled) return;
         rememberLoadedTexture(loadedTextureTokensRef.current, cacheKey, textureReloadToken);
@@ -4277,6 +4341,8 @@ function ViewerComponent({
       }
 
       applyTextureSettings(texture);
+      texture.userData = texture.userData || {};
+      texture.userData.fileFingerprint = fileFingerprint;
       cacheTexture(cacheKey, texture);
       rememberLoadedTexture(loadedTextureTokensRef.current, cacheKey, textureReloadToken);
       releaseTexture(textureRef.current);
@@ -4354,9 +4420,14 @@ function ViewerComponent({
       const cacheKey = getTextureCacheKey(windowTexturePath, flipTextureY);
       const reloadingSameFile = lastWindowTextureRequestRef.current === cacheKey;
       lastWindowTextureRequestRef.current = cacheKey;
-      const cached = shouldReuseCachedTexture(loadedWindowTextureTokensRef.current, cacheKey, windowTextureReloadToken)
-        ? getCachedTexture(cacheKey)
-        : null;
+      const fileFingerprint = await readTextureFileFingerprint(windowTexturePath);
+      if (cancelled) return;
+      const cached = getFreshCachedTexture(
+        loadedWindowTextureTokensRef.current,
+        cacheKey,
+        windowTextureReloadToken,
+        fileFingerprint,
+      );
       if (cached) {
         if (cancelled) return;
         rememberLoadedTexture(loadedWindowTextureTokensRef.current, cacheKey, windowTextureReloadToken);
@@ -4577,6 +4648,8 @@ function ViewerComponent({
       }
 
       applyTextureSettings(texture);
+      texture.userData = texture.userData || {};
+      texture.userData.fileFingerprint = fileFingerprint;
       cacheTexture(cacheKey, texture);
       rememberLoadedTexture(loadedWindowTextureTokensRef.current, cacheKey, windowTextureReloadToken);
       releaseTexture(windowTextureRef.current);
@@ -4597,6 +4670,7 @@ function ViewerComponent({
           materialState.glossiness,
           materialState.showWireframe,
         );
+        requestRender();
       }
 
       onWindowTextureErrorRef.current?.("");
@@ -4655,7 +4729,9 @@ function ViewerComponent({
 
     const loadTexture = async () => {
       const cacheKey = getTextureCacheKey(materialTexturePath, flipTextureY);
-      const cached = getCachedTexture(cacheKey);
+      const fileFingerprint = await readTextureFileFingerprint(materialTexturePath);
+      if (cancelled) return;
+      const cached = getFreshCachedTexture(null, cacheKey, 0, fileFingerprint);
       if (cached) {
         if (cancelled) return;
         releaseTexture(materialTextureRef.current);
@@ -4700,6 +4776,8 @@ function ViewerComponent({
       texture.wrapT = THREE.RepeatWrapping;
       texture.needsUpdate = true;
       texture.anisotropy = rendererRef.current?.capabilities?.getMaxAnisotropy?.() || 1;
+      texture.userData = texture.userData || {};
+      texture.userData.fileFingerprint = fileFingerprint;
       cacheTexture(cacheKey, texture);
       releaseTexture(materialTextureRef.current);
       materialTextureRef.current = texture;
