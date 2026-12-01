@@ -1,3 +1,13 @@
+version: 6.5.5
+date: 2026-12-01
+> Fixes high-resolution `+hi.ytd` liveries being skipped when opening a base `.yft` model, rescues Photoshop Layer Styles silently dropped on real-world `.psd` files, and fixes 300 PPI strokes and patterns being over-scaled 4.17×.
+
+## Fixed
+- High-resolution `+hi.ytd` liveries on base `.yft` vehicles | Opening a vehicle's base `.yft` now prioritizes its `+hi.ytd` / `_hi.ytd` HD texture dictionary ahead of the base `.ytd` (matching GTA V streaming and the Liveries panel), and automatically refreshes cached vehicle parses so updated 4K liveries show immediately without clicking a slot in Liveries.
+- Photoshop `.psd` Layer Styles & 300 PPI stroke/pattern scaling | Added a tolerant binary Action Descriptor reader for Layer Styles (`lmfx`/`lfx2`) and fill layers (`PtFl`/`GdFl`/`SoCo`/`vscg`, including `Lr16`/`Lr32` blocks) so real Photoshop files using Percent Spread/Choke, Foreground/Background gradient stops, Stripes gradient interpolation, Pantone/Book colours, or multi-instance styles no longer lose Pattern Overlays, Strokes, or Drop Shadows silently. Fixed 300 PPI `.psd` templates no longer multiplying strokes, shadows, and patterns by 4.17× (which previously made thin inside strokes fill letters solid black), preserved Pattern Fill scale and angle, and hardened embedded `Patt`/`Pat2`/`Pat3` scanning.
+
+---
+
 version: 6.5.4
 date: 2026-12-01
 > Fixes Photoshop `.psd` Pattern Overlays, Strokes, Drop Shadows, Pattern/Gradient Fill layers, and Fill 0% text styles not loading when saved without Maximize Compatibility or composited in Variant Builder.

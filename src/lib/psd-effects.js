@@ -804,7 +804,7 @@ export function hasActiveEffects(effects) {
   if (isEffectActive(effects.innerGlow)) return true;
   if (asArray(effects.solidFill).some(isEffectActive)) return true;
   if (asArray(effects.gradientOverlay).some(isEffectActive)) return true;
-  if (isEffectActive(effects.patternOverlay)) return true;
+  if (asArray(effects.patternOverlay).some(isEffectActive)) return true;
   if (asArray(effects.stroke).some(isEffectActive)) return true;
   if (isEffectActive(effects.bevel)) return true;
   if (isEffectActive(effects.satin)) return true;
@@ -814,24 +814,23 @@ export function hasActiveEffects(effects) {
 /** Computes required pixel padding around a layer's bounds for outward effects. */
 export function computeEffectsPadding(effects, ppi = 72) {
   if (!effects || effects.disabled) return 0;
-  const fxScale = Number.isFinite(effects.scale) && effects.scale > 0 ? effects.scale : 1;
   let pad = 0;
 
   for (const s of asArray(effects.stroke)) {
     if (!isEffectActive(s)) continue;
-    const sz = unitsToPixels(s.size, ppi) * fxScale;
+    const sz = unitsToPixels(s.size, ppi);
     const pos = s.position || "outside";
     if (pos === "outside") pad = Math.max(pad, Math.ceil(sz) + 2);
     else if (pos === "center") pad = Math.max(pad, Math.ceil(sz * 0.5) + 2);
   }
   for (const ds of asArray(effects.dropShadow)) {
     if (!isEffectActive(ds)) continue;
-    const sz = unitsToPixels(ds.size, ppi) * fxScale;
-    const dist = unitsToPixels(ds.distance, ppi) * fxScale;
+    const sz = unitsToPixels(ds.size, ppi);
+    const dist = unitsToPixels(ds.distance, ppi);
     pad = Math.max(pad, Math.ceil(sz + dist) + 2);
   }
   if (isEffectActive(effects.outerGlow)) {
-    const sz = unitsToPixels(effects.outerGlow.size, ppi) * fxScale;
+    const sz = unitsToPixels(effects.outerGlow.size, ppi);
     pad = Math.max(pad, Math.ceil(sz) + 2);
   }
   // Cap padding defensively to avoid runaway allocations on corrupted descriptors.
@@ -909,7 +908,9 @@ export function renderLayerEffects({
   warnings = null,
 }) {
   const n = boxWidth * boxHeight;
-  const fxScale = Number.isFinite(effects?.scale) && effects.scale > 0 ? effects.scale : 1;
+  // Note: Photoshop writes top-level `lfx2['Scl ']` as `documentPPI / 72 * 100`
+  // (e.g. 416.67% on every 300 PPI document) for cross-document style pasting,
+  // while per-effect sizes and pattern scales are already in final document units.
 
   // Start with the layer's interior scaled by fillOpacity (fillOpacity does NOT
   // attenuate layer styles like Pattern Overlay, Color Overlay, Stroke, or Shadow).
@@ -940,8 +941,8 @@ export function renderLayerEffects({
   // 1. Drop Shadows (bottom-to-top in array, rendered behind layer with own blendMode)
   for (const ds of asArray(effects.dropShadow)) {
     if (!isEffectActive(ds)) continue;
-    const size = Math.max(0, unitsToPixels(ds.size, ppi) * fxScale);
-    const dist = Math.max(0, unitsToPixels(ds.distance, ppi) * fxScale);
+    const size = Math.max(0, unitsToPixels(ds.size, ppi));
+    const dist = Math.max(0, unitsToPixels(ds.distance, ppi));
     const chokePct = clamp01((unitsToPixels(ds.choke, ppi) || 0) / 100);
     const angleDeg = ds.useGlobalLight ? (Number.isFinite(globalAngle) ? globalAngle : 30) : (Number(ds.angle) || 0);
     const rad = (angleDeg * Math.PI) / 180;
@@ -978,7 +979,7 @@ export function renderLayerEffects({
   // 2. Outer Glow (rendered behind layer)
   if (isEffectActive(effects.outerGlow)) {
     const og = effects.outerGlow;
-    const size = Math.max(0, unitsToPixels(og.size, ppi) * fxScale);
+    const size = Math.max(0, unitsToPixels(og.size, ppi));
     const chokePct = clamp01((unitsToPixels(og.choke, ppi) || 0) / 100);
     const spreadPx = size * chokePct;
     const blurPx = size * (1 - chokePct);
@@ -1042,15 +1043,18 @@ export function renderLayerEffects({
     }
   };
 
-  // 3. Pattern Overlay (bottom of interior overlay stack)
-  if (isEffectActive(effects.patternOverlay)) {
-    const po = effects.patternOverlay;
+  // 3. Pattern Overlay(s) (bottom of interior overlay stack)
+  const patternOverlays = asArray(effects.patternOverlay);
+  for (let pi = patternOverlays.length - 1; pi >= 0; pi -= 1) {
+    const po = patternOverlays[pi];
+    if (!isEffectActive(po)) continue;
     const pattern = resolvePsdPattern(patterns, po.pattern);
     if (pattern) {
-      const originX = po.align === false ? 0 : shapeBounds.left;
-      const originY = po.align === false ? 0 : shapeBounds.top;
+      const linked = (po.linked ?? po.align) !== false;
+      const originX = linked ? shapeBounds.left : 0;
+      const originY = linked ? shapeBounds.top : 0;
       const patRgba = renderPatternRgba(pattern, boxLeft, boxTop, boxWidth, boxHeight, {
-        scale: (po.scale ?? 1) * fxScale,
+        scale: po.scale ?? 1,
         angle: po.angle ?? 0,
         phase: po.phase,
         originX,
@@ -1090,7 +1094,7 @@ export function renderLayerEffects({
   // 6. Inner Glow (clipped inside shape)
   if (isEffectActive(effects.innerGlow)) {
     const ig = effects.innerGlow;
-    const size = Math.max(0, unitsToPixels(ig.size, ppi) * fxScale);
+    const size = Math.max(0, unitsToPixels(ig.size, ppi));
     const chokePct = clamp01((unitsToPixels(ig.choke, ppi) || 0) / 100);
     const sd = getSd();
     const glowAlpha = new Uint8Array(n);
@@ -1129,8 +1133,8 @@ export function renderLayerEffects({
   // 7. Inner Shadow(s) (clipped inside shape)
   for (const is of asArray(effects.innerShadow)) {
     if (!isEffectActive(is)) continue;
-    const size = Math.max(0, unitsToPixels(is.size, ppi) * fxScale);
-    const dist = Math.max(0, unitsToPixels(is.distance, ppi) * fxScale);
+    const size = Math.max(0, unitsToPixels(is.size, ppi));
+    const dist = Math.max(0, unitsToPixels(is.distance, ppi));
     const chokePct = clamp01((unitsToPixels(is.choke, ppi) || 0) / 100);
     const angleDeg = is.useGlobalLight ? (Number.isFinite(globalAngle) ? globalAngle : 30) : (Number(is.angle) || 0);
     const rad = (angleDeg * Math.PI) / 180;
@@ -1168,7 +1172,7 @@ export function renderLayerEffects({
   for (let si = strokes.length - 1; si >= 0; si -= 1) {
     const st = strokes[si];
     if (!isEffectActive(st)) continue;
-    const size = Math.max(0, unitsToPixels(st.size, ppi) * fxScale);
+    const size = Math.max(0, unitsToPixels(st.size, ppi));
     if (size <= 0) continue;
 
     const sd = getSd();
@@ -1181,7 +1185,7 @@ export function renderLayerEffects({
       if (pattern) {
         const linked = (st.pattern.linked ?? st.align) !== false;
         fillRgba = renderPatternRgba(pattern, boxLeft, boxTop, boxWidth, boxHeight, {
-          scale: (st.scale ?? st.pattern.scale ?? 1) * fxScale,
+          scale: st.scale ?? st.pattern.scale ?? 1,
           angle: st.angle ?? st.pattern.angle ?? 0,
           phase: st.pattern.phase ?? st.phase,
           originX: linked ? shapeBounds.left : 0,

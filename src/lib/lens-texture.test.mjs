@@ -55,7 +55,7 @@ function dxt5File(width, height, pick, levels = mipLevelSizes(width, height, 32)
 test("sibling texture dictionaries follow the bridge's naming", () => {
   assert.deepEqual(siblingYtdNames("C:/res/stream/GSDSS24Explorer_hi.yft"), ["GSDSS24Explorer_hi.ytd", "GSDSS24Explorer+hi.ytd", "GSDSS24Explorer.ytd"]);
   assert.deepEqual(siblingYtdNames("car+hi.yft"), ["car+hi.ytd", "car_hi.ytd", "car.ytd"]);
-  assert.deepEqual(siblingYtdNames("C:\\res\\police.yft"), ["police.ytd", "police+hi.ytd"]);
+  assert.deepEqual(siblingYtdNames("C:\\res\\police.yft"), ["police+hi.ytd", "police.ytd"]);
   assert.deepEqual(siblingYtdNames(""), []);
 });
 
