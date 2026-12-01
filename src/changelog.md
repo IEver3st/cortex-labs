@@ -1,3 +1,12 @@
+version: 6.5.4
+date: 2026-12-01
+> Fixes Photoshop `.psd` Pattern Overlays, Strokes, Drop Shadows, Pattern/Gradient Fill layers, and Fill 0% text styles not loading when saved without Maximize Compatibility or composited in Variant Builder.
+
+## Fixed
+- Photoshop `.psd` pattern textures & Layer Styles | Files saved without Maximize Compatibility (and PSDs composited in Variant Builder) now decode embedded Photoshop patterns (`Patt`/`Pat2`/`Pat3`) and render Layer Styles—Pattern Overlay, Color Overlay, Gradient Overlay, inside/center/outside Stroke (solid, gradient, or pattern), Drop Shadow, Inner Shadow, Outer Glow, and Inner Glow—alongside Pattern Fill and Gradient Fill layers, combined vector + pixel masks, Fill 0% layers, and common adjustment layers. If a Maximize-Compatibility-off PSD uses an approximated style such as Bevel & Emboss or Satin, a quiet note appears under the Livery slot.
+
+---
+
 version: 6.5.3
 date: 2026-12-01
 > Fixes Listing Shoot and Studio MP4 clips showing the wrong length (~3 s) or failing to open in DaVinci Resolve, and eliminates false missing-texture and missing-part errors on working vehicles.

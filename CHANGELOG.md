@@ -4,6 +4,19 @@ All notable changes to Cortex Studio are documented here.
 
 ---
 
+## [6.5.4] - 2026-12-01
+
+Fixes Photoshop `.psd` Pattern Overlays, Pattern/Gradient Fill layers, Strokes, Drop/Inner Shadows, Glows, dual masks, and Fill 0% layers not rendering when saved without Maximize Compatibility or composited in Variant Builder.
+
+### Fixed
+
+- **Photoshop `.psd` textures and Layer Styles missing on files saved without Maximize Compatibility (and in Variant Builder)** — When Photoshop saves a `.psd` with Maximize Compatibility off, text and shape layers store only their base pixels while patterns, outlines, and shadows live in Layer Styles (`lfx2`/`lmfx`), fill layers (`PtFl`/`GdFl`), and embedded pattern blocks (`Patt`/`Pat2`/`Pat3`) that `ag-psd` previously skipped:
+  - Added a direct binary PSD/PSB pattern decoder (`Patt`/`Pat2`/`Pat3`, supporting Raw, PackBits RLE, ZIP, ZIP+prediction, 8/16-bit, RGB/Grayscale/Indexed/CMYK, pattern alpha, and strict bounds/ZIP-expansion checks) and single-pass resource-1057 inspection.
+  - Added Layer Style rendering (`Pattern Overlay`, `Color Overlay`, `Gradient Overlay`, multi-instance inside/center/outside `Stroke` with solid/gradient/pattern fills, `Drop Shadow`, `Inner Shadow`, `Outer Glow`, `Inner Glow`, and global light angle) plus `PtFl` Pattern Fill, `GdFl` Gradient Fill, HSB/CMYK/Gray/Lab fill colours, and common adjustment layers (`Invert`, `Hue/Saturation`, `Brightness/Contrast`, `Levels`, `Exposure`, `Black & White`, `Photo Filter`, `Color Balance`, `Threshold`, `Posterize`).
+  - Fixed `fillOpacity` (0% Fill no longer hides Layer Styles or clipped layers), combined `realMask` (`-3`) + `mask` (`-2`) + `userMaskDensity` + `vectorMask`, eliminated the 1 px anti-aliased edge fringe on clipping masks, fixed premultiplied alpha mixing on masked pass-through groups, unified **Variant Builder** (`psd-layers.js`) onto the same compositor, and added a quiet caution note under the Livery slot whenever an approximated style (such as Bevel & Emboss or Satin) is encountered on a Maximize-Compatibility-off PSD.
+
+---
+
 ## [6.5.3] - 2026-12-01
 
 Fixes corrupted ~3-second MP4 exports across Listing Shoot and Studio video recorders (now strict-CFR FastStart MP4s compatible with DaVinci Resolve and TikTok) and eliminates false missing-texture and missing-part errors on working vehicles.

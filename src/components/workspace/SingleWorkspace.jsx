@@ -607,6 +607,15 @@ export default function SingleWorkspace({ s, viewer, overlays }) {
                 {paintNote.text}
               </p>
             ) : null}
+            {s.texturePath && s.textureNotice ? (
+              <p
+                className={`lv-slot-note is-${s.textureNotice.tone || "warn"}`}
+                title={s.textureNotice.detail ? `${s.textureNotice.detail}. Turn on Maximize Compatibility in Photoshop for exact output.` : undefined}
+              >
+                <span className="lv-dot" aria-hidden="true" />
+                {s.textureNotice.text}
+              </p>
+            ) : null}
             {s.texturePath ? (
               <p className={`lv-slot-note is-${watchTone}`}>
                 <span className="lv-dot" aria-hidden="true" />

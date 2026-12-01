@@ -1564,7 +1564,21 @@ async function decodePsdCompositeViaWorker(bytes) {
   return {
     imageData: { width, height, data: view },
     bitsPerChannel: result.bitsPerChannel,
+    source: result.source || "composite",
+    warnings: Array.isArray(result.warnings) ? result.warnings : [],
   };
+}
+
+function attachPsdDecodeMeta(texture, source, warnings) {
+  if (!texture) return texture;
+  texture.userData = texture.userData || {};
+  texture.userData.psdSource = source || "composite";
+  const list = Array.isArray(warnings) ? warnings : [];
+  texture.userData.psdWarnings = list;
+  if (list.length > 0) {
+    console.warn(`[PSD] Composited without Maximize Compatibility (${list.join("; ")})`);
+  }
+  return texture;
 }
 
 export async function loadPsdTexture(bytes) {
@@ -1583,7 +1597,7 @@ export async function loadPsdTexture(bytes) {
     const workerResult = await decodePsdCompositeViaWorker(bytes);
     if (workerResult?.imageData) {
       const texture = createPsdTexture(workerResult.imageData, workerResult.bitsPerChannel);
-      if (texture) return texture;
+      if (texture) return attachPsdDecodeMeta(texture, workerResult.source, workerResult.warnings);
     }
   } catch (error) {
     console.warn("[PSD] Worker decode failed, decoding on the main thread:", error);
@@ -1595,7 +1609,7 @@ export async function loadPsdTexture(bytes) {
   const decoded = decodePsdImage(bytes, readPsd, { createCanvas: createMainThreadCanvas });
   if (decoded?.data && decoded.width > 0 && decoded.height > 0) {
     const texture = createPsdTexture({ width: decoded.width, height: decoded.height, data: decoded.data }, decoded.bitsPerChannel);
-    if (texture) return texture;
+    if (texture) return attachPsdDecodeMeta(texture, decoded.source, decoded.warnings);
   }
   throw new Error("PSD parsed but no image data found.");
 }

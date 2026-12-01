@@ -14,6 +14,8 @@ import { readFile } from "@tauri-apps/plugin-fs";
 import { detectPsdBitDepth, getFileExtension } from "./viewer-utils";
 import { readPsdAsync } from "./psd-reader";
 import { flattenPdnLayersAsync, readPdnLayersAsync } from "./pdn-reader";
+import { compositePsdLayersToImageData, inspectPsdHeader, psdTreeNeedsPatterns } from "./psd-composite.js";
+import { extractPsdPatterns } from "./psd-patterns.js";
 
 const FLAT_LAYER_ID = "__layer_source__/image";
 const FLAT_LAYER_NAME = "Image";
@@ -680,52 +682,10 @@ function applyVisibilityToTree(layers, visibility, parentPath = "") {
 }
 
 /**
- * Map ag-psd blend mode strings to Canvas 2D globalCompositeOperation values.
- * ag-psd uses human-readable strings like "normal", "pass through", "multiply", etc.
- */
-const BLEND_MAP = {
-  "normal": "source-over",
-  "dissolve": "source-over",
-  "darken": "darken",
-  "multiply": "multiply",
-  "color burn": "color-burn",
-  "linear burn": "multiply",
-  "darker color": "darken",
-  "lighten": "lighten",
-  "screen": "screen",
-  "color dodge": "color-dodge",
-  "linear dodge": "lighten",
-  "lighter color": "lighten",
-  "overlay": "overlay",
-  "soft light": "soft-light",
-  "hard light": "hard-light",
-  "vivid light": "hard-light",
-  "linear light": "hard-light",
-  "pin light": "hard-light",
-  "hard mix": "hard-light",
-  "difference": "difference",
-  "exclusion": "exclusion",
-  "subtract": "difference",
-  "divide": "source-over",
-  "hue": "hue",
-  "saturation": "saturation",
-  "color": "color",
-  "luminosity": "luminosity",
-};
-
-function getCompositeOp(blendMode) {
-  if (!blendMode) return "source-over";
-  return BLEND_MAP[blendMode.toLowerCase()] || "source-over";
-}
-
-/**
  * Composite a PSD with specific layer visibility into a canvas.
- *
- * Uses manual layer-by-layer compositing with proper handling of:
- *   - "pass through" groups (children draw directly to parent context)
- *   - Isolated groups (non-pass-through: composited to offscreen buffer first)
- *   - Layer opacity and blend modes
- *   - Clipping masks (layers with .clipping flag)
+ * Delegates to the shared PSD layer compositor (supporting groups, masks,
+ * realMask, vectorMask, clipping masks, fillOpacity, fill layers, Layer
+ * Styles with embedded patterns, and adjustment layers).
  */
 async function loadPsdCompositeSource(filePath, readBytes) {
   const cached = filePath ? getCompositeSource(filePath) : null;
@@ -738,14 +698,26 @@ async function loadPsdCompositeSource(filePath, readBytes) {
     error.bitDepth = bitDepth;
     throw error;
   }
+  const header = inspectPsdHeader(bytes);
   const psd = await readPsdAsync(bytes, {
     skipThumbnail: true,
     skipCompositeImageData: true,
     skipLayerImageData: false,
   });
   snapshotHiddenFlags(psd.children || []);
-  const entry = { kind: "psd", psd, opacityDivisor: getOpacityScaleDivisor(psd.children || []) };
+  // Variants can unhide layers that start hidden in the source PSD, so scan all layers for patterns.
+  const patterns = psdTreeNeedsPatterns(psd.children || [], { includeHidden: true })
+    ? extractPsdPatterns(bytes, header)
+    : null;
+  const entry = { kind: "psd", psd, header, patterns };
   return filePath ? storeCompositeSource(filePath, entry) : entry;
+}
+
+function createVariantCanvas(width, height) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
 }
 
 export async function compositePsdVariant(filePath, layerVisibility = {}, targetWidth, targetHeight, options = {}) {
@@ -777,7 +749,7 @@ export async function compositePsdVariant(filePath, layerVisibility = {}, target
     return outCanvas;
   }
 
-  const { psd, opacityDivisor } = await loadPsdCompositeSource(filePath, readBytes);
+  const { psd, header, patterns } = await loadPsdCompositeSource(filePath, readBytes);
 
   const psdW = psd.width;
   const psdH = psd.height;
@@ -791,88 +763,23 @@ export async function compositePsdVariant(filePath, layerVisibility = {}, target
 
   const workCanvas = getCanvas(psdW, psdH, reuseCanvas ? "work" : "", scratchCanvases);
   const workCtx = workCanvas.getContext("2d");
-
-  /**
-   * Draw layers bottom-to-top.
-   *
-   * ag-psd builds children via unshift while iterating the PSD's bottom-to-top
-   * layer list in reverse, so the resulting array order is:
-   *   children[0]   = bottommost layer (drawn first)
-   *   children[N-1] = topmost layer (drawn last)
-   * We iterate FORWARD to draw bottom-to-top onto the canvas.
-   *
-   * Group blend mode handling:
-   *   - "pass through": children draw directly to the parent context
-   *     (the group is transparent to compositing — Photoshop default for groups)
-   *   - Any other mode: children are composited to an offscreen buffer,
-   *     then the buffer is drawn to the parent with the group's blend mode + opacity
-   */
-  function drawLayers(layers, ctx) {
-    if (!layers) return;
-
-    for (let i = 0; i < layers.length; i++) {
-      const layer = layers[i];
-      if (layer.hidden) continue;
-
-      const opacity = normalizeOpacity(layer.opacity, opacityDivisor);
-      if (opacity <= 0) continue;
-
-      const blendMode = (layer.blendMode || "normal").toLowerCase();
-      const compositeOp = getCompositeOp(blendMode);
-      const isPassThrough = blendMode === "pass through";
-
-      if (layer.children && layer.children.length > 0) {
-        // ── Group layer ──
-        if (isPassThrough) {
-          // Pass-through: children draw directly to parent context.
-          // Group opacity still applies to each child individually.
-          if (opacity < 1) {
-            // Apply group opacity via offscreen buffer
-            const tmpCanvas = document.createElement("canvas");
-            tmpCanvas.width = psdW;
-            tmpCanvas.height = psdH;
-            const tmpCtx = tmpCanvas.getContext("2d");
-            drawLayers(layer.children, tmpCtx);
-            ctx.save();
-            ctx.globalAlpha = opacity;
-            ctx.drawImage(tmpCanvas, 0, 0);
-            ctx.restore();
-          } else {
-            // Full opacity pass-through: draw children directly
-            drawLayers(layer.children, ctx);
-          }
-        } else if (layer.canvas) {
-          // ag-psd pre-composited this group (has effects/clipping)
-          ctx.save();
-          ctx.globalAlpha = opacity;
-          ctx.globalCompositeOperation = compositeOp;
-          ctx.drawImage(layer.canvas, layer.left || 0, layer.top || 0);
-          ctx.restore();
-        } else {
-          // Isolated group: composite children to offscreen buffer
-          const groupCanvas = document.createElement("canvas");
-          groupCanvas.width = psdW;
-          groupCanvas.height = psdH;
-          const groupCtx = groupCanvas.getContext("2d");
-          drawLayers(layer.children, groupCtx);
-          ctx.save();
-          ctx.globalAlpha = opacity;
-          ctx.globalCompositeOperation = compositeOp;
-          ctx.drawImage(groupCanvas, 0, 0);
-          ctx.restore();
-        }
-      } else if (layer.canvas) {
-        // ── Leaf layer with pixel data ──
-        ctx.save();
-        ctx.globalAlpha = opacity;
-        ctx.globalCompositeOperation = compositeOp;
-        ctx.drawImage(layer.canvas, layer.left || 0, layer.top || 0);
-        ctx.restore();
-      }
-    }
+  const warnings = [];
+  const composited = compositePsdLayersToImageData(psd, {
+    createCanvas: createVariantCanvas,
+    patterns,
+    globalAngle: header?.globalAngle,
+    ppi: header?.ppi,
+    warnings,
+  });
+  if (warnings.length > 0) {
+    console.warn(`[PSD Variant] ${[...new Set(warnings)].join("; ")}`);
   }
-
-  drawLayers(psd.children || [], workCtx);
+  if (composited?.data && workCtx) {
+    const clamped = composited.data instanceof Uint8ClampedArray
+      ? composited.data
+      : new Uint8ClampedArray(composited.data.buffer, composited.data.byteOffset, composited.data.byteLength);
+    workCtx.putImageData(new ImageData(clamped, composited.width, composited.height), 0, 0);
+  }
 
   if (outW === psdW && outH === psdH) {
     return workCanvas;

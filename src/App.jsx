@@ -571,6 +571,7 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
   const [watchStatus, setWatchStatus] = useState("idle");
   const [dialogError, setDialogError] = useState("");
   const [textureError, setTextureError] = useState("");
+  const [textureNotice, setTextureNotice] = useState(null);
   const [windowTextureError, setWindowTextureError] = useState("");
   const [isDragging, setIsDragging] = useState(false);
 
@@ -2658,6 +2659,7 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
     onFrame={handleViewerFrame}
     onTextureReload={onTextureReload}
     onTextureError={handleTextureError}
+    onTextureNotice={setTextureNotice}
     onWindowTextureError={handleWindowTextureError}
     onFormatWarning={handleFormatWarning}
     onAssetError={setDialogError}
@@ -2904,7 +2906,7 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
       windowLiveryTarget, windowStatusLabel, textureTargets,
       liveryExteriorOnly, setLiveryExteriorOnly,
       watchStatus, lastUpdate,
-      dialogError, setDialogError, textureError, setTextureError, windowTextureError, setWindowTextureError,
+      dialogError, setDialogError, textureError, setTextureError, textureNotice, windowTextureError, setWindowTextureError,
       isDragging, handleDragOver, handleDragLeave, handleDrop: handleLiveryDrop,
       toasts, cameraControlsInPanel,
       handleSetCameraPreset, handleCenterCamera, handleRotateModel, handleResetRotation, modelRotation,
