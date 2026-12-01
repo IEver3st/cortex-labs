@@ -46,7 +46,15 @@ self.onmessage = (event) => {
       ? (rawData.byteOffset === 0 && rawData.byteLength === rawData.buffer.byteLength ? rawData : rawData.slice())
       : new Uint8ClampedArray(rawData);
     self.postMessage(
-      { id, width: decoded.width, height: decoded.height, bitsPerChannel: decoded.bitsPerChannel, data },
+      {
+        id,
+        width: decoded.width,
+        height: decoded.height,
+        bitsPerChannel: decoded.bitsPerChannel,
+        source: decoded.source || "composite",
+        warnings: decoded.warnings || [],
+        data,
+      },
       [data.buffer],
     );
   } catch (error) {

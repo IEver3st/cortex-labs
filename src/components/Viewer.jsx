@@ -502,6 +502,7 @@ function ViewerComponent({
   onModelLoading,
   onTextureReload,
   onTextureError,
+  onTextureNotice,
   onWindowTextureError,
   onFormatWarning,
   onAssetError,
@@ -571,6 +572,7 @@ function ViewerComponent({
   const onModelErrorRef = useRef(onModelError);
   const onModelLoadingRef = useRef(onModelLoading);
   const onTextureErrorRef = useRef(onTextureError);
+  const onTextureNoticeRef = useRef(onTextureNotice);
   const onWindowTextureErrorRef = useRef(onWindowTextureError);
   const onFormatWarningRef = useRef(onFormatWarning);
   // Background image and material map failures, which have no slot of their own.
@@ -685,9 +687,10 @@ function ViewerComponent({
 
   useEffect(() => {
     onTextureErrorRef.current = onTextureError;
+    onTextureNoticeRef.current = onTextureNotice;
     onWindowTextureErrorRef.current = onWindowTextureError;
     onFormatWarningRef.current = onFormatWarning;
-  }, [onTextureError, onWindowTextureError, onFormatWarning]);
+  }, [onTextureError, onTextureNotice, onWindowTextureError, onFormatWarning]);
 
   useEffect(() => {
     onNativeMaterialsStatusRef.current = onNativeMaterialsStatus;
@@ -4034,6 +4037,7 @@ function ViewerComponent({
         );
       }
       onTextureErrorRef.current?.("");
+      onTextureNoticeRef.current?.(null);
     };
 
     if (!texturePath) {
@@ -4084,6 +4088,7 @@ function ViewerComponent({
             requestRender();
           }
           onTextureErrorRef.current?.("");
+          onTextureNoticeRef.current?.(null);
           onTextureReload?.();
         } catch {
           /* data URL loading failed */
@@ -4127,6 +4132,16 @@ function ViewerComponent({
           requestRender();
         }
         onTextureErrorRef.current?.("");
+        const cachedWarnings = cached.userData?.psdWarnings;
+        onTextureNoticeRef.current?.(
+          cachedWarnings?.length
+            ? {
+                tone: "warn",
+                text: "Saved without Maximize Compatibility — some Photoshop effects are approximated.",
+                detail: cachedWarnings.join("; "),
+              }
+            : null,
+        );
         onTextureReload?.();
         return;
       }
@@ -4140,6 +4155,7 @@ function ViewerComponent({
             console.warn("[Texture] Dictionary reload failed, keeping the current texture:", error);
             return;
           }
+          onTextureNoticeRef.current?.(null);
           onTextureErrorRef.current?.(`${texturePath.split(/[\\/]/).pop()} couldn't be read: ${error?.message || error}`);
           return;
         }
@@ -4156,6 +4172,7 @@ function ViewerComponent({
           console.warn("[Texture] Reload read failed, keeping the current texture:", error);
           return;
         }
+        onTextureNoticeRef.current?.(null);
         onTextureErrorRef.current?.(`${texturePath.split(/[\\/]/).pop()} couldn't be read: ${error?.message || error}`);
         return;
       }
@@ -4315,6 +4332,7 @@ function ViewerComponent({
               console.warn("[Texture] File still being written, keeping the current texture");
               return;
             }
+            onTextureNoticeRef.current?.(null);
             onTextureErrorRef.current?.(`${texturePath.split(/[\\/]/).pop()}: ${error.message}`);
             return;
           }
@@ -4331,6 +4349,7 @@ function ViewerComponent({
           ? "This .ai file is not PDF-compatible. Re-save/export it as PDF-compatible AI, or use PNG/JPG."
           : (lastError?.message ||
             "Texture failed to load. Try exporting to PNG or JPG if your editor uses a specialized format.");
+        onTextureNoticeRef.current?.(null);
         onTextureErrorRef.current?.(errorMessage);
         return;
       }
@@ -4367,6 +4386,16 @@ function ViewerComponent({
       }
 
       onTextureErrorRef.current?.("");
+      const psdWarnings = texture.userData?.psdWarnings;
+      onTextureNoticeRef.current?.(
+        psdWarnings?.length
+          ? {
+              tone: "warn",
+              text: "Saved without Maximize Compatibility — some Photoshop effects are approximated.",
+              detail: psdWarnings.join("; "),
+            }
+          : null,
+      );
       onTextureReload?.();
     };
 
