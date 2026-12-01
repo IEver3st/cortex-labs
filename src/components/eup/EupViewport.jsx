@@ -9,6 +9,7 @@ import { clearNativeTextureCache } from "../../lib/native-materials.js";
 import { applyShadowFlags, configureShadowLight, createShadowMapCache, createSolidWireMaterial, renderSolidWire } from "../../lib/viewer-render-effects.js";
 import { countDrawnGeometry, createMeshStatsReporter } from "../../lib/mesh-stats.js";
 import { shotFov } from "../../lib/eup-export.js";
+import { finalizeRecordedVideoBlob } from "../../lib/mp4-container.js";
 import { onViewerControlsChange, previewPixelRatio, readViewerControls } from "../../lib/preview-detail.js";
 
 const FOV = 40;
@@ -829,9 +830,10 @@ const EupViewport = forwardRef(function EupViewport(
       await stopped;
       if (cancelled) return null;
       if (recorderError) throw recorderError;
-      const blob = new Blob(chunks, { type: mimeType });
+      const rawBlob = new Blob(chunks, { type: mimeType });
       // Some runtimes accept a format but never deliver frames.
-      if (blob.size === 0) throw new Error("The recorder produced no video data");
+      if (rawBlob.size === 0) throw new Error("The recorder produced no video data");
+      const { blob } = await finalizeRecordedVideoBlob(rawBlob, mimeType, { fallbackFps: fps });
       return blob;
     } finally {
       stream?.getTracks().forEach((track) => track.stop());

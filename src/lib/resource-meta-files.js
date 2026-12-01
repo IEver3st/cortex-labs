@@ -98,8 +98,9 @@ export async function readModelResourceMeta(modelPath, { readDir, readTextFile, 
 const MAX_MODEL_ENTRIES = 40000;
 
 // Mod kit models live in the resource's stream folders, usually beside the
-// vehicle. Walk the resource root found by readModelResourceMeta for .yft
-// files, plus the model's own folder when it sits outside that root.
+// vehicle, as `.yft` or `.ydr` files. Walk the resource root found by
+// readModelResourceMeta for those model files, plus the model's own folder
+// when it sits outside that root.
 export async function listResourceModelFiles(root, modelPath, { readDir, signal } = {}) {
   const check = () => { if (signal?.aborted) throw new DOMException("Model scan cancelled", "AbortError"); };
   const modelDir = parent(modelPath);
@@ -118,7 +119,7 @@ export async function listResourceModelFiles(root, modelPath, { readDir, signal 
       const path = `${directory}/${entry.name}`;
       if (entry.isDirectory) {
         if (depth < 6 && !IGNORED_DIRS.has(entry.name.toLowerCase())) await walk(path, depth + 1);
-      } else if (/\.yft$/i.test(entry.name)) paths.push(path);
+      } else if (/\.(yft|ydr)$/i.test(entry.name)) paths.push(path);
     }
   };
   const start = (root || modelDir).replace(/\\/g, "/").replace(/\/$/, "");
@@ -129,6 +130,68 @@ export async function listResourceModelFiles(root, modelPath, { readDir, signal 
   }
   if (truncated) errors.push({ path: start, message: "Resource scan limit reached; some model files were not listed." });
   return { paths, errors };
+}
+
+// Texture dictionaries streamed by a vehicle resource can live anywhere under
+// its `stream/` subfolders, not only beside the `.yft`. Walk the resource root
+// (plus the model's own folder when outside it) for `.ytd` files.
+export async function listResourceYtdFiles(root, modelPath, { readDir, signal } = {}) {
+  const check = () => { if (signal?.aborted) throw new DOMException("Texture scan cancelled", "AbortError"); };
+  const modelDir = parent(modelPath);
+  const paths = [];
+  const errors = [];
+  let visited = 0;
+  let truncated = false;
+  const walk = async (directory, depth) => {
+    check();
+    let entries;
+    try { entries = await readDir(directory); }
+    catch (error) { errors.push({ path: directory, message: String(error?.message || error) }); return; }
+    for (const entry of entries) {
+      check();
+      if (++visited > MAX_MODEL_ENTRIES) { truncated = true; return; }
+      const path = `${directory}/${entry.name}`;
+      if (entry.isDirectory) {
+        if (depth < 6 && !IGNORED_DIRS.has(entry.name.toLowerCase())) await walk(path, depth + 1);
+      } else if (/\.ytd$/i.test(entry.name)) paths.push(path);
+    }
+  };
+  const start = (root || modelDir).replace(/\\/g, "/").replace(/\/$/, "");
+  if (start) await walk(start, 0);
+  const normalizedModelDir = modelDir.toLowerCase();
+  if (modelDir && !(normalizedModelDir === start.toLowerCase() || normalizedModelDir.startsWith(`${start.toLowerCase()}/`))) {
+    await walk(modelDir, 6);
+  }
+  if (truncated) errors.push({ path: start, message: "Resource scan limit reached; some texture dictionaries were not listed." });
+  return { paths, errors };
+}
+
+/**
+ * Indexes `.ytd` paths by lowercase stem (without `.ytd`), ordering files in
+ * `preferredDir` first and shallower paths before deeper ones.
+ */
+export function indexYtdFiles(paths, preferredDir = "") {
+  const preferred = String(preferredDir || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const byStem = new Map();
+  for (const path of paths || []) {
+    if (typeof path !== "string") continue;
+    const normalized = path.replace(/\\/g, "/");
+    const match = /([^/]+)\.ytd$/i.exec(normalized);
+    if (!match) continue;
+    const stem = match[1].toLowerCase();
+    if (!byStem.has(stem)) byStem.set(stem, []);
+    byStem.get(stem).push(normalized);
+  }
+  for (const list of byStem.values()) {
+    list.sort((a, b) => {
+      const aDir = parent(a).toLowerCase();
+      const bDir = parent(b).toLowerCase();
+      const aPref = preferred && aDir === preferred ? 0 : 1;
+      const bPref = preferred && bDir === preferred ? 0 : 1;
+      return aPref - bPref || a.length - b.length || a.localeCompare(b);
+    });
+  }
+  return byStem;
 }
 
 const MAX_SCRIPT_FILES = 200;

@@ -744,45 +744,6 @@ export function simulateVehicle(resourceMeta, modelName, options = {}) {
     );
   }
 
-  // Texture liveries (FLAG_HAS_LIVERY + <model>_sign_N in the YTD).
-  const hasLiveryFlag = Boolean(vehicle && vehicle.liveryFlags.hasLivery);
-  const liveryList = variation && variation.colors.length > 0 ? variation.colors[0].liveries : [];
-  const liveryTrueCount = liveryList.filter(Boolean).length;
-  const textureLiveryCount = hasLiveryFlag || liveryTrueCount > 0 ? liveryTrueCount : 0;
-  const prefix = lower(options.liveryTexturePrefix) || modelName;
-  const slotIndices = liveryList.flatMap((enabled, index) => enabled ? [index] : []);
-  const expectedTextureNames = slotIndices.map((index) => `${prefix}_sign_${index + 1}`);
-
-  const availableTextures = Array.isArray(options.availableTextureNames)
-    ? new Set(options.availableTextureNames.map(lower))
-    : null;
-  const textures = expectedTextureNames.map((name) => ({
-    name,
-    found: availableTextures ? availableTextures.has(lower(name)) : null,
-  }));
-
-  if (liveryTrueCount > 0 && vehicle && !hasLiveryFlag) {
-    warnings.push(
-      makeWarning(
-        "LIVERY_FLAG_MISSING",
-        "error",
-        `carvariations lists ${liveryTrueCount} livery slot(s) but vehicles.meta has no FLAG_HAS_LIVERY. SetVehicleLivery will do nothing in game.`,
-        "Add FLAG_HAS_LIVERY to <flags> in vehicles.meta, or use a mod kit livery instead.",
-      ),
-    );
-  }
-  if (availableTextures && textures.some((texture) => texture.found === false)) {
-    const missing = textures.filter((texture) => texture.found === false).map((texture) => texture.name);
-    warnings.push(
-      makeWarning(
-        "LIVERY_TEXTURES_MISSING",
-        "error",
-        `The YTD is missing ${missing.length} livery texture(s): ${missing.join(", ")}.`,
-        "Name livery textures <model>_sign_1 .. _sign_N in the model's YTD, or reduce the liveries list.",
-      ),
-    );
-  }
-
   // Mod kit liveries (VMT_LIVERY_MOD in carcols, linked from carvariations kits).
   const linkedKitNames = variation ? variation.kits : [];
   const linkedKits = [];
@@ -805,6 +766,53 @@ export function simulateVehicle(resourceMeta, modelName, options = {}) {
     })),
     count: liveryKits.reduce((sum, kit) => sum + kitLiveryMods(kit).length, 0),
   };
+
+  // Texture liveries (FLAG_HAS_LIVERY + <model>_sign_N or bare sign_N in the YTD).
+  const hasLiveryFlag = Boolean(vehicle && vehicle.liveryFlags.hasLivery);
+  const liveryList = variation && variation.colors.length > 0 ? variation.colors[0].liveries : [];
+  const liveryTrueCount = liveryList.filter(Boolean).length;
+  const textureLiveryCount = hasLiveryFlag || liveryTrueCount > 0 ? liveryTrueCount : 0;
+  const availableTextures = Array.isArray(options.availableTextureNames)
+    ? new Set(options.availableTextureNames.map(lower))
+    : null;
+  const explicitPrefix = lower(options.liveryTexturePrefix);
+  const slotIndices = liveryList.flatMap((enabled, index) => enabled ? [index] : []);
+  // Support models that bind `<prefix>_sign_N` as well as bare `sign_N` when no
+  // prefixed sign textures exist in the available dictionaries.
+  const useBareSign = !explicitPrefix
+    && availableTextures != null
+    && slotIndices.length > 0
+    && !slotIndices.some((index) => availableTextures.has(lower(`${modelName}_sign_${index + 1}`)))
+    && slotIndices.some((index) => availableTextures.has(`sign_${index + 1}`));
+  const prefix = explicitPrefix || modelName;
+  const expectedTextureNames = slotIndices.map((index) => (useBareSign ? `sign_${index + 1}` : `${prefix}_sign_${index + 1}`));
+
+  const textures = expectedTextureNames.map((name) => ({
+    name,
+    found: availableTextures ? availableTextures.has(lower(name)) : null,
+  }));
+
+  if (liveryTrueCount > 0 && vehicle && !hasLiveryFlag) {
+    warnings.push(
+      makeWarning(
+        "LIVERY_FLAG_MISSING",
+        "error",
+        `carvariations lists ${liveryTrueCount} livery slot(s) but vehicles.meta has no FLAG_HAS_LIVERY. SetVehicleLivery will do nothing in game.`,
+        "Add FLAG_HAS_LIVERY to <flags> in vehicles.meta, or use a mod kit livery instead.",
+      ),
+    );
+  }
+  if ((hasLiveryFlag || modkitLiveries.count === 0) && availableTextures && textures.some((texture) => texture.found === false)) {
+    const missing = textures.filter((texture) => texture.found === false).map((texture) => texture.name);
+    warnings.push(
+      makeWarning(
+        "LIVERY_TEXTURES_MISSING",
+        "error",
+        `The YTD is missing ${missing.length} livery texture(s): ${missing.join(", ")}.`,
+        "Name livery textures <model>_sign_1 .. _sign_N in the model's YTD, or reduce the liveries list.",
+      ),
+    );
+  }
 
   // Kits with livery mods that nothing in the resource links. Attribute them to
   // this model when the kit name mentions it or the resource has one model.

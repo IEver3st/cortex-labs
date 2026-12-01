@@ -12,6 +12,8 @@ import { propAttachmentMatrix, sampleClipPose } from "../../lib/ped-pose.js";
 import { propLocalFromBoneMatrix } from "../../lib/prop-attach.js";
 import { pickVideoType } from "../../lib/eup-export.js";
 import { normalizeRecordingSize, planRecordingFrames } from "../../lib/viewer-recording.js";
+import { finalizeRecordedVideoBlob } from "../../lib/mp4-container.js";
+import { encodeFramesToMp4, isWebCodecsAvailable } from "../../lib/video-encoder.js";
 import { loadPhotoPed } from "../photo/photo-objects.js";
 import {
   GLOW_LAYER,
@@ -926,11 +928,11 @@ const PropViewport = forwardRef(function PropViewport(
     const state = stateRef.current;
     const current = propRef.current;
     if (!state || !current) throw new Error("The viewfinder isn't ready yet.");
-    if (typeof MediaRecorder === "undefined" || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
+    const canMediaRecord = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function";
+    const format = canMediaRecord ? pickVideoType((type) => MediaRecorder.isTypeSupported(type)) : null;
+    if (!format && !isWebCodecsAvailable()) {
       throw new Error("Video recording isn't supported in this runtime.");
     }
-    const format = pickVideoType((type) => MediaRecorder.isTypeSupported(type));
-    if (!format) throw new Error("No supported video encoder is available.");
     const size = normalizeRecordingSize(width, height);
     if (!size) throw new Error("Invalid recording dimensions.");
 
@@ -964,6 +966,42 @@ const PropViewport = forwardRef(function PropViewport(
       if (state.ao) resizeAoPipeline(state.ao, size.width, size.height, 1);
       state.stage.resize();
 
+      const drawFrame = (i) => {
+        current.setYaw(plan.yawAt(i));
+        state.stage.setSpin(plan.yawAt(i));
+        state.shadowMapCache.invalidate();
+        onFrameRef.current?.();
+        state.draw();
+      };
+
+      try {
+        const encoded = await encodeFramesToMp4({
+          width: size.width,
+          height: size.height,
+          fps: plan.fps,
+          count: plan.count,
+          bitrate: Math.round(size.width * size.height * plan.fps * 0.25),
+          renderFrame: (i) => {
+            drawFrame(i);
+            return renderer.domElement;
+          },
+          onProgress: (fraction) => onProgress?.({ current: Math.round(fraction * plan.count), total: plan.count }),
+          isCancelled: () => Boolean(signal?.aborted),
+        });
+        if (encoded === null) {
+          const err = new Error("Turntable recording cancelled.");
+          err.name = "AbortError";
+          throw err;
+        }
+        if (!encoded.unsupported) {
+          return { bytes: encoded.bytes, extension: "mp4", mimeType: "video/mp4" };
+        }
+      } catch (error) {
+        if (error?.name === "AbortError" || signal?.aborted) throw error;
+        console.warn("[prop-video] WebCodecs MP4 encode failed, falling back to MediaRecorder:", error);
+      }
+
+      if (!format) throw new Error("No supported video encoder is available.");
       const stream = renderer.domElement.captureStream(0);
       const track = stream.getVideoTracks()[0];
       const recorder = new MediaRecorder(stream, {
@@ -984,11 +1022,7 @@ const PropViewport = forwardRef(function PropViewport(
       try {
         for (let i = 0; i < plan.count; i += 1) {
           if (signal?.aborted || recorderError) break;
-          current.setYaw(plan.yawAt(i));
-          state.stage.setSpin(plan.yawAt(i));
-          state.shadowMapCache.invalidate();
-          onFrameRef.current?.();
-          state.draw();
+          drawFrame(i);
           track?.requestFrame?.();
           onProgress?.({ current: i + 1, total: plan.count });
           await new Promise((resolve) => setTimeout(resolve, Math.max(8, Math.round(plan.intervalMs))));
@@ -1004,9 +1038,10 @@ const PropViewport = forwardRef(function PropViewport(
         throw err;
       }
       if (recorderError) throw recorderError;
-      const blob = new Blob(chunks, { type: format.mimeType });
-      if (!blob.size) throw new Error("The video recorder produced no data.");
-      return { bytes: new Uint8Array(await blob.arrayBuffer()), extension: format.extension, mimeType: format.mimeType };
+      const rawBlob = new Blob(chunks, { type: format.mimeType });
+      if (!rawBlob.size) throw new Error("The video recorder produced no data.");
+      const { bytes } = await finalizeRecordedVideoBlob(rawBlob, format.mimeType, { fallbackFps: plan.fps });
+      return { bytes, extension: format.extension, mimeType: format.mimeType };
     } finally {
       state.recording = false;
       if (state.disposed) return;

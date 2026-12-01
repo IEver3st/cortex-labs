@@ -39,14 +39,14 @@ See **YFT Parser CLI Contract** for exact requirements.
 
 ## Texture reload feels inconsistent
 
-Some editors save via temp-file replacement.
+Some editors save via temp-file replacement, and renaming or moving a watched file disconnects live reload (shown as **File moved or renamed — pick it again**).
 
 Try:
 
-- Re-selecting the texture path.
+- Re-selecting the texture file with the folder button (picking the same file forces a fresh read from disk).
 - Using PNG as a control test.
-- Ensuring the file extension is supported.
-- In Multi, a message names any livery that can't be watched; re-select it after saving.
+- Ensuring the file extension is supported (for `.psd` files, 8-bit colour is required; files saved without Maximize Compatibility are composited from their visible layers automatically).
+- In Multi, a message names any livery that can't be watched or was moved; re-select it after saving or renaming.
 
 ## The model's own textures don't match my `.ytd`
 

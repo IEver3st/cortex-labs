@@ -1,9 +1,12 @@
 import { initializeCanvas, readPsd } from "ag-psd";
+import { decodePsdImage } from "./psd-composite.js";
+
+const createWorkerCanvas = (width, height) => new OffscreenCanvas(width, height);
 
 // ag-psd needs a canvas factory even for image-data reads; workers have
 // OffscreenCanvas and ImageData but no document.
 initializeCanvas(
-  (width, height) => new OffscreenCanvas(width, height),
+  createWorkerCanvas,
   (width, height) => new ImageData(width, height),
 );
 
@@ -33,21 +36,17 @@ self.onmessage = (event) => {
       self.postMessage({ id, psd }, [...transfers]);
       return;
     }
-    const psd = readPsd(bytes, {
-      skipThumbnail: true,
-      skipLayerImageData: true,
-      useImageData: true,
-    });
-    const imageData = psd?.imageData;
-    if (!imageData?.data || !imageData.width || !imageData.height) {
-      self.postMessage({ id, missingComposite: true, width: psd?.width || 0, height: psd?.height || 0 });
+    const decoded = decodePsdImage(bytes, readPsd, { createCanvas: createWorkerCanvas });
+    if (decoded?.missingComposite || !decoded?.data || !decoded.width || !decoded.height) {
+      self.postMessage({ id, missingComposite: true, width: decoded?.width || 0, height: decoded?.height || 0 });
       return;
     }
-    const data = imageData.data instanceof Uint8ClampedArray || imageData.data instanceof Uint8Array
-      ? imageData.data
-      : new Uint8ClampedArray(imageData.data);
+    const rawData = decoded.data;
+    const data = rawData instanceof Uint8ClampedArray || rawData instanceof Uint8Array
+      ? (rawData.byteOffset === 0 && rawData.byteLength === rawData.buffer.byteLength ? rawData : rawData.slice())
+      : new Uint8ClampedArray(rawData);
     self.postMessage(
-      { id, width: imageData.width, height: imageData.height, bitsPerChannel: psd.bitsPerChannel, data },
+      { id, width: decoded.width, height: decoded.height, bitsPerChannel: decoded.bitsPerChannel, data },
       [data.buffer],
     );
   } catch (error) {

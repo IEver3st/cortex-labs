@@ -448,3 +448,20 @@ test("steering lock comes from the vehicle's handlingId in handling.meta", () =>
   assert.equal(simulateVehicle(meta, "other").steering.lockDegrees, null, "unknown handling reports no lock");
   assert.equal(meta.handling[1].steeringLock, null, "out-of-range locks are rejected");
 });
+
+test("bare sign_N livery textures satisfy carvariations slots and modkit vehicles skip false LIVERY_TEXTURES_MISSING", () => {
+  const meta = loadFolder("police", ["vehicles.meta", "carvariations.meta"]);
+  const bare = simulateVehicle(meta, "police", {
+    availableTextureNames: ["sign_1", "sign_2", "sign_3", "sign_4"],
+  });
+  assert.deepEqual(bare.textureLiveries.expectedTextureNames, ["sign_1", "sign_2", "sign_3", "sign_4"]);
+  assert.ok(bare.textureLiveries.textures.every((texture) => texture.found));
+  assert.ok(!codes(bare).includes("LIVERY_TEXTURES_MISSING"));
+
+  // A modkit-livery vehicle with leftover true <liveries> entries but no FLAG_HAS_LIVERY
+  // still warns LIVERY_FLAG_MISSING without falsely claiming YTD _sign_N textures are missing.
+  const mycar = loadFolder("mycar", ["vehicles.meta", "carvariations.meta", "carcols.meta"]);
+  mycar.variations[0].colors[0].liveries = [true, true];
+  const modkitSim = simulateVehicle(mycar, "mycar", { availableTextureNames: ["mycar_body"] });
+  assert.ok(!codes(modkitSim).includes("LIVERY_TEXTURES_MISSING"));
+});

@@ -324,6 +324,8 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
   // setting belongs to the model it was read for.
   const [lightPreview, setLightPreview] = useState(() => ({
     switches: DEFAULT_LIGHT_SWITCHES, muted: [], speed: 1, spill: true, spillStrength: 1, glow: 1, haze: DEFAULT_HAZE, setting: null, ulc: null, sirenContext: null, settingPath: "",
+    // Optional Vehicle-mode standalone/unlinked carcols override, scoped to one model.
+    sirenSource: null, customCarcols: null, sirenSourcePath: "",
     // Preview lens colours ({ path, tints }), kept with the model they were picked on.
     lens: null,
   }));
@@ -341,6 +343,8 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
     fileSetting: fileSirenSetting,
     ulc: lightPreview.settingPath === modelPath ? lightPreview.ulc : null,
     sirenContext: lightPreview.settingPath === modelPath ? lightPreview.sirenContext : null,
+    sirenSource: lightPreview.sirenSourcePath === modelPath ? lightPreview.sirenSource : null,
+    customCarcols: lightPreview.sirenSourcePath === modelPath ? lightPreview.customCarcols : null,
     lens: lightPreview.lens?.path === modelPath ? lightPreview.lens.tints : null,
   }), [lightPreview, modelPath, fileSirenSetting, sirenEditor.draft, sirenTrial]);
   // `lensTints` (siren number to "siren" or "#rrggbb") belongs to the open model.
@@ -348,6 +352,9 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
     ...current,
     ...patch,
     ...(Object.prototype.hasOwnProperty.call(patch, "setting") ? { settingPath: modelPath } : {}),
+    ...(Object.prototype.hasOwnProperty.call(patch, "sirenSource") || Object.prototype.hasOwnProperty.call(patch, "customCarcols")
+      ? { sirenSourcePath: modelPath }
+      : {}),
     ...(lensTints !== undefined ? { lens: modelPath && Object.keys(lensTints || {}).length ? { path: modelPath, tints: lensTints } : null } : {}),
   })), [modelPath]);
   const getLightTime = useCallback(() => viewerApiRef.current?.getLightTime?.() ?? null, []);
@@ -1495,7 +1502,10 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
           return;
         }
         setTextureError("");
-        setTexturePath(selected);
+        setTexturePath((prev) => {
+          if (prev === selected) setTextureReloadToken((token) => token + 1);
+          return selected;
+        });
       }
     } catch (error) {
       setDialogError("The file picker could not be opened.");
@@ -1543,11 +1553,16 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
           return;
         }
         if (textureMode === "multi") {
+          const targetSlot = multi.slots.find((slot) => slot.id === targetSlotId);
           multi.updateSlot(targetSlotId, { windowPath: selected });
+          if (targetSlot?.windowPath === selected) multi.scheduleReload(selected);
           return;
         }
         setWindowTextureError("");
-        setWindowTexturePath(selected);
+        setWindowTexturePath((prev) => {
+          if (prev === selected) setWindowTextureReloadToken((token) => token + 1);
+          return selected;
+        });
       }
     } catch (error) {
       setDialogError("The file picker could not be opened.");
@@ -1658,7 +1673,10 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
         return;
       }
       setDialogError("");
-      multi.updateSlot(slotId || multi.selectedId, { liveryPath: selected });
+      const targetId = slotId || multi.selectedId;
+      const targetSlot = multi.slots.find((slot) => slot.id === targetId);
+      multi.updateSlot(targetId, { liveryPath: selected });
+      if (targetSlot?.liveryPath === selected) multi.scheduleReload(selected);
     } catch (error) {
       setDialogError("The file picker could not be opened.");
       console.error(error);
@@ -2319,7 +2337,7 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
     let unlisten = null;
     let cancelled = false;
 
-    const normalizePath = (value) => (value || "").toString().replace(/\\/g, "/").toLowerCase();
+    const normalizePath = (value) => (value || "").toString().replace(/^\\\\\?\\/, "").replace(/\\/g, "/").toLowerCase();
 
     const start = async () => {
       if (!isTauriRuntime) {
@@ -2360,12 +2378,29 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
 
         // Every slot showing the changed file reloads it; a livery shared by
         // several vehicles is decoded once per slot from one token bump.
-        const stopMultiListener = await listen("texture:update", (event) => {
+        const stopMultiUpdate = await listen("texture:update", (event) => {
           const changed = lineupPathKey(event?.payload?.path);
+          let matched = false;
           for (const path of paths) {
-            if (!changed || lineupPathKey(path) === changed) multi.scheduleReload(path);
+            if (!changed || lineupPathKey(path) === changed) {
+              matched = true;
+              multi.scheduleReload(path);
+            }
           }
+          if (matched && !cancelled) setWatchStatus("watching");
         });
+        const stopMultiMissing = await listen("texture:missing", (event) => {
+          const missing = lineupPathKey(event?.payload?.path);
+          if (!missing) return;
+          const match = paths.find((path) => lineupPathKey(path) === missing);
+          if (!match || cancelled) return;
+          setWatchStatus("missing");
+          showToast(`${getFileLabel(match, "A livery")} was moved or renamed — pick it again.`, "error");
+        });
+        const stopMultiListener = () => {
+          stopMultiUpdate();
+          stopMultiMissing();
+        };
         if (cancelled) {
           stopMultiListener();
           return;
@@ -2408,22 +2443,39 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
 
       if (!cancelled) setWatchStatus(primaryOk && secondaryOk ? "watching" : "error");
 
-      const stopListener = await listen("texture:update", (event) => {
+      const stopUpdateListener = await listen("texture:update", (event) => {
         const changedPath = normalizePath(event?.payload?.path);
         const primaryNorm = normalizePath(primaryPath);
         const secondaryNorm = normalizePath(secondaryPath);
 
         if (!primaryNorm && !secondaryNorm) return;
         if (!changedPath) {
+          if (!cancelled) setWatchStatus("watching");
           scheduleReload("primary");
           scheduleReload("window");
           return;
         }
         const matchesPrimary = primaryNorm && changedPath === primaryNorm;
         const matchesWindow = secondaryNorm && changedPath === secondaryNorm;
+        if (matchesPrimary || matchesWindow) {
+          if (!cancelled) setWatchStatus("watching");
+        }
         if (matchesPrimary) scheduleReload("primary");
         if (matchesWindow) scheduleReload("window");
       });
+      const stopMissingListener = await listen("texture:missing", (event) => {
+        const missingPath = normalizePath(event?.payload?.path);
+        if (!missingPath) return;
+        const primaryNorm = normalizePath(primaryPath);
+        const secondaryNorm = normalizePath(secondaryPath);
+        if ((primaryNorm && missingPath === primaryNorm) || (secondaryNorm && missingPath === secondaryNorm)) {
+          if (!cancelled) setWatchStatus("missing");
+        }
+      });
+      const stopListener = () => {
+        stopUpdateListener();
+        stopMissingListener();
+      };
       if (cancelled) {
         stopListener();
         return;
@@ -2685,7 +2737,11 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
         return;
       }
       setDialogError("");
-      setTexturePath(textureFile.path);
+      setTextureError("");
+      setTexturePath((prev) => {
+        if (prev === textureFile.path) setTextureReloadToken((token) => token + 1);
+        return textureFile.path;
+      });
       return;
     }
     handleDrop(event);
@@ -2876,7 +2932,11 @@ function App({ shellTab, isActive = true, onRenameTab, onTabDetail = null, onOpe
       onApplyMetaLivery: (path) => {
         if (textureMode === "vehicle") setTextureTarget(PAINT_TARGET);
         else if (liveryTarget) setTextureTarget(liveryTarget);
-        setTexturePath(path);
+        setTextureError("");
+        setTexturePath((prev) => {
+          if (prev === path) setTextureReloadToken((token) => token + 1);
+          return path;
+        });
       },
       onApplyMetaColors: (preset) => {
         paintFollowsDefaultRef.current = false;

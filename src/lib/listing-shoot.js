@@ -294,7 +294,7 @@ export function collectListingIssues(plan) {
     if (video.pauses > 0) {
       issues.push(listingIssue("VIDEO_PAUSED", `${video.label} paused ${video.pauses === 1 ? "once" : `${video.pauses} times`} while the window was hidden and carried on where it stopped.`, { item: video.id }));
     }
-    if (video.saved && video.renderSeconds > video.seconds + 1) {
+    if (video.saved && !video.cfr && video.renderSeconds > video.seconds + 1) {
       issues.push(listingIssue("VIDEO_SLOW", `${video.label} took ${video.renderSeconds.toFixed(1)} s to record instead of ${video.seconds} s, so the clip runs longer and turns slower.`, { item: video.id }));
     }
   }

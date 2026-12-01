@@ -14,7 +14,7 @@ export const DEPTH_ONLY_RENDER_ORDER = 9;
 // A blank `<prefix>_sign_N` is "no livery": a decal over whole body panels
 // that a livery pick fills in. Occluding with it would hide flat decals and
 // lens overlays on those panels, so it stays an ordinary transparent decal.
-const LIVERY_SIGN_TEXTURE = /_sign_\d+$/i;
+const LIVERY_SIGN_TEXTURE = /(?:^|_)sign_\d+$/i;
 
 // Vertices closer than this (metres) are one corner when testing for a closed
 // box. Bridge meshes split corners per face normal and UV; blocker boxes sit

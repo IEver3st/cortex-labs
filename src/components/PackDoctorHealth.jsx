@@ -28,19 +28,19 @@ function useVehicleDoctorData(modelPath, isTauriRuntime, revision) {
   return data.path === modelPath ? data : { path: modelPath, status: isTauriRuntime && modelPath ? "checking" : "unavailable" };
 }
 
-function useParentDictionaries(modelPath, parentChain, ownDictionaries, enabled) {
+function useParentDictionaries(modelPath, root, parentChain, ownDictionaries, enabled) {
   const [parents, setParents] = useState({ key: "", list: [] });
   const wanted = parentDictionaryNames(parentChain);
   const own = ownDictionaryNames(ownDictionaries);
-  const key = enabled && wanted.length ? JSON.stringify([modelPath, wanted, own]) : "";
+  const key = enabled && wanted.length ? JSON.stringify([modelPath, root || "", wanted, own]) : "";
   useEffect(() => {
     if (!key) {
       setParents({ key, list: [] });
       return undefined;
     }
     let cancelled = false;
-    const [path, names, dictionaries] = JSON.parse(key);
-    readParentDictionaries(path, names, dictionaries).then((list) => {
+    const [path, scanRoot, names, dictionaries] = JSON.parse(key);
+    readParentDictionaries(path, names, dictionaries, { root: scanRoot }).then((list) => {
       if (!cancelled) setParents({ key, list });
     });
     return () => { cancelled = true; };
@@ -51,7 +51,7 @@ function useParentDictionaries(modelPath, parentChain, ownDictionaries, enabled)
 export default function PackDoctorHealth({ modelPath, isTauriRuntime, revision = 0, scan, sim, modelInfo, meshStats, onCountGeometry, onRecheck }) {
   const data = useVehicleDoctorData(modelPath, isTauriRuntime, revision);
   const metaReady = scan?.status === "ready" && scan.path === modelPath;
-  const parents = useParentDictionaries(modelPath, sim?.txd?.parentChain, data.dictionaries, data.status === "ready" && metaReady);
+  const parents = useParentDictionaries(modelPath, scan?.root, sim?.txd?.parentChain, data.dictionaries, data.status === "ready" && metaReady);
   const [generator, setGenerator] = useState("Cortex Studio");
   useEffect(() => { doctorGenerator().then(setGenerator); }, []);
 

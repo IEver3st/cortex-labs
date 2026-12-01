@@ -339,6 +339,37 @@
   font-size: var(--cx-fs-meta);
 }
 
+.vl-source {
+  display: grid;
+  gap: 8px;
+  padding: 2px 0 10px;
+  min-width: 0;
+}
+
+.vl-source-warn {
+  color: var(--cx-caution);
+}
+
+.vl-source-error {
+  color: var(--mg-destructive);
+}
+
+.vl-source-btn {
+  justify-self: start;
+}
+
+.vl-source-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.vl-source-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .vl-chip {
     transition: none;

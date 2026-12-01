@@ -51,7 +51,9 @@ const BRIDGE_CLOSING: &str = "Cortex Studio is closing; the CodeWalker bridge wa
 /// texture dictionary the resource streams is no longer also read from the game
 /// files (manifest v12), so v18 entries that list the game copy are not reused.
 /// v20: `.clmesh` v4 carries vertex colour 0, which v19 entries lack.
-const PARSE_YFT_CACHE_REVISION: &[u8] = b"parse_yft_v20";
+/// v21: bridge resolves vehicle meta outside `data/`, recursive `stream/**`
+/// dictionaries, game parent chains without local meta, and embedded/hash textures.
+const PARSE_YFT_CACHE_REVISION: &[u8] = b"parse_yft_v21";
 /// Bridge warnings kept per parse; the rest are summarised in one line.
 const MAX_PARSE_WARNINGS: usize = 100;
 
@@ -391,6 +393,27 @@ const WATCH_QUIET: Duration = Duration::from_millis(40);
 const WATCH_RECHECK: Duration = Duration::from_millis(40);
 const WATCH_HELD_STABLE: Duration = Duration::from_millis(400);
 const WATCH_GIVE_UP: Duration = Duration::from_secs(2);
+/// Longer than an editor's atomic delete-and-rename swap, short enough to warn
+/// promptly when the user renames or moves the watched file.
+const WATCH_MISSING_GRACE: Duration = Duration::from_millis(600);
+
+fn normalize_watch_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    if cfg!(windows) {
+        let mut normalized = stripped.replace('/', "\\");
+        while normalized.len() > 3 && normalized.ends_with('\\') {
+            normalized.pop();
+        }
+        normalized.to_lowercase()
+    } else {
+        let mut normalized = stripped.to_string();
+        while normalized.len() > 1 && normalized.ends_with('/') {
+            normalized.pop();
+        }
+        normalized
+    }
+}
 
 struct PendingChange {
     kind: String,
@@ -398,8 +421,10 @@ struct PendingChange {
     check_at: Instant,
     stamp: Option<(u64, Option<SystemTime>)>,
     stamp_since: Instant,
+    missing_since: Option<Instant>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Settle {
     Ready,
     Wait,
@@ -426,9 +451,26 @@ fn writer_released(_path: &Path) -> bool {
 
 fn settle_change(path: &Path, change: &mut PendingChange, now: Instant) -> Settle {
     let metadata = match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => metadata,
-        Ok(_) => return Settle::Gone,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Settle::Gone,
+        Ok(metadata) if metadata.is_file() => {
+            change.missing_since = None;
+            metadata
+        }
+        Ok(_) => {
+            let since = *change.missing_since.get_or_insert(now);
+            return if now.duration_since(since) >= WATCH_MISSING_GRACE {
+                Settle::Gone
+            } else {
+                Settle::Wait
+            };
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let since = *change.missing_since.get_or_insert(now);
+            return if now.duration_since(since) >= WATCH_MISSING_GRACE {
+                Settle::Gone
+            } else {
+                Settle::Wait
+            };
+        }
         Err(_) if now.duration_since(change.last_event) >= WATCH_GIVE_UP => return Settle::Ready,
         Err(_) => return Settle::Wait,
     };
@@ -449,21 +491,13 @@ fn spawn_watch_emitter(app: tauri::AppHandle) -> mpsc::Sender<(PathBuf, String)>
     let (sender, receiver) = mpsc::channel::<(PathBuf, String)>();
     std::thread::spawn(move || {
         let mut pending: HashMap<PathBuf, PendingChange> = HashMap::new();
-        let mut connected = true;
-        while connected || !pending.is_empty() {
+        loop {
             let next_check = pending.values().map(|change| change.check_at).min();
-            let received = match (connected, next_check) {
-                (true, None) => receiver
+            let received = match next_check {
+                None => receiver
                     .recv()
                     .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                (true, Some(at)) => {
-                    receiver.recv_timeout(at.saturating_duration_since(Instant::now()))
-                }
-                (false, Some(at)) => {
-                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                }
-                (false, None) => break,
+                Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
             match received {
                 Ok((path, kind)) => {
@@ -474,12 +508,13 @@ fn spawn_watch_emitter(app: tauri::AppHandle) -> mpsc::Sender<(PathBuf, String)>
                         check_at: now,
                         stamp: None,
                         stamp_since: now,
+                        missing_since: None,
                     });
                     change.kind = kind;
                     change.last_event = now;
                     change.check_at = now + WATCH_QUIET;
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => connected = false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             let now = Instant::now();
@@ -498,7 +533,16 @@ fn spawn_watch_emitter(app: tauri::AppHandle) -> mpsc::Sender<(PathBuf, String)>
                         );
                         false
                     }
-                    Settle::Gone => false,
+                    Settle::Gone => {
+                        let _ = app.emit(
+                            "texture:missing",
+                            WatchPayload {
+                                path: path.to_string_lossy().into_owned(),
+                                kind: "missing".to_string(),
+                            },
+                        );
+                        false
+                    }
                     Settle::Wait => {
                         change.check_at = now + WATCH_RECHECK;
                         true
@@ -510,8 +554,10 @@ fn spawn_watch_emitter(app: tauri::AppHandle) -> mpsc::Sender<(PathBuf, String)>
     sender
 }
 
-/// Replaces the slot's watcher. Watches every path it can and returns the ones
-/// it could not; fails only when nothing at all could be watched.
+/// Replaces the slot's watcher. Watches parent directories and matches file
+/// paths case-insensitively on Windows so case-only renames, atomic editor
+/// saves, and reappearing files keep live-reloading; fails only when nothing
+/// at all could be watched.
 fn replace_watch(
     app: &tauri::AppHandle,
     state: &WatchState,
@@ -533,6 +579,57 @@ fn replace_watch(
         return Ok(Vec::new());
     }
 
+    let mut watched_files: HashMap<String, PathBuf> = HashMap::new();
+    let mut watched_dirs: Vec<String> = Vec::new();
+    // Deduplicate directory watches by normalized key, remembering which
+    // requested paths depend on each directory so watch errors report them.
+    let mut dir_targets: Vec<(String, PathBuf, Vec<PathBuf>)> = Vec::new();
+    let mut dir_index: HashMap<String, usize> = HashMap::new();
+    let mut failures = Vec::new();
+
+    for path_buf in paths {
+        let meta = match std::fs::metadata(&path_buf) {
+            Ok(meta) => meta,
+            Err(error) => {
+                failures.push(WatchFailure {
+                    path: path_buf.to_string_lossy().into_owned(),
+                    error: error.to_string(),
+                });
+                continue;
+            }
+        };
+        let watch_dir = if meta.is_dir() {
+            watched_dirs.push(normalize_watch_key(&path_buf));
+            path_buf.clone()
+        } else {
+            let Some(parent) = path_buf.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                failures.push(WatchFailure {
+                    path: path_buf.to_string_lossy().into_owned(),
+                    error: "No parent folder to watch".to_string(),
+                });
+                continue;
+            };
+            watched_files.insert(normalize_watch_key(&path_buf), path_buf.clone());
+            parent.to_path_buf()
+        };
+        let dir_key = normalize_watch_key(&watch_dir);
+        if let Some(&idx) = dir_index.get(&dir_key) {
+            dir_targets[idx].2.push(path_buf);
+        } else {
+            let idx = dir_targets.len();
+            dir_index.insert(dir_key.clone(), idx);
+            dir_targets.push((dir_key, watch_dir, vec![path_buf]));
+        }
+    }
+
+    if dir_targets.is_empty() {
+        return Err(failures
+            .iter()
+            .map(|failure| format!("Could not watch {}: {}", failure.path, failure.error))
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+
     let app_handle = app.clone();
     let changes = spawn_watch_emitter(app.clone());
     let mut watcher =
@@ -550,23 +647,42 @@ fn replace_watch(
                         kind,
                     },
                 );
-            } else {
-                for path in event.paths {
-                    let _ = changes.send((path, kind.clone()));
+                return;
+            }
+            for path in event.paths {
+                let norm = normalize_watch_key(&path);
+                if let Some(target) = watched_files.get(&norm) {
+                    let _ = changes.send((target.clone(), kind.clone()));
+                } else if !watched_dirs.is_empty() {
+                    let matches_dir = watched_dirs.iter().any(|dir| {
+                        norm == *dir
+                            || (norm.starts_with(dir.as_str())
+                                && norm
+                                    .as_bytes()
+                                    .get(dir.len())
+                                    .is_some_and(|&b| b == b'\\' || b == b'/'))
+                    });
+                    if matches_dir {
+                        let _ = changes.send((path, kind.clone()));
+                    }
                 }
             }
         })
         .map_err(|e| e.to_string())?;
 
-    let mut watched = Vec::with_capacity(paths.len());
-    let mut failures = Vec::new();
-    for path_buf in paths {
-        match watcher.watch(&path_buf, RecursiveMode::NonRecursive) {
-            Ok(()) => watched.push(path_buf),
-            Err(error) => failures.push(WatchFailure {
-                path: path_buf.to_string_lossy().into_owned(),
-                error: error.to_string(),
-            }),
+    let mut watched = Vec::with_capacity(dir_targets.len());
+    for (_dir_key, watch_dir, requested) in dir_targets {
+        match watcher.watch(&watch_dir, RecursiveMode::NonRecursive) {
+            Ok(()) => watched.push(watch_dir),
+            Err(error) => {
+                let message = error.to_string();
+                for path_buf in requested {
+                    failures.push(WatchFailure {
+                        path: path_buf.to_string_lossy().into_owned(),
+                        error: message.clone(),
+                    });
+                }
+            }
         }
     }
     if watched.is_empty() {
@@ -4906,5 +5022,62 @@ mod tests {
             assert!(write.is_allowed(home.join(path)), "write blocked: {path}");
             assert!(read.is_allowed(home.join(path)), "read blocked: {path}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalize_watch_key_matches_windows_case_slashes_and_verbatim_prefix() {
+        let a = normalize_watch_key(Path::new(r"D:\Fifth Alarm Roleplay\BCVFD Template.psd"));
+        let b = normalize_watch_key(Path::new(r"\\?\d:/fifth alarm roleplay/bcvfd template.psd"));
+        assert_eq!(a, b);
+        assert_eq!(a, r"d:\fifth alarm roleplay\bcvfd template.psd");
+    }
+
+    #[test]
+    fn settle_change_waits_through_missing_grace_before_reporting_gone() {
+        let dir = std::env::temp_dir().join(format!("cortex-watch-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("renamed-livery.psd");
+        let _ = std::fs::remove_file(&file);
+
+        let start = Instant::now();
+        let mut change = PendingChange {
+            kind: "Modify(Name(From))".to_string(),
+            last_event: start,
+            check_at: start,
+            stamp: None,
+            stamp_since: start,
+            missing_since: None,
+        };
+
+        // Immediately after a rename/delete: waits through the atomic-save grace window.
+        assert_eq!(settle_change(&file, &mut change, start), Settle::Wait);
+        assert!(change.missing_since.is_some());
+        assert_eq!(
+            settle_change(&file, &mut change, start + Duration::from_millis(200)),
+            Settle::Wait
+        );
+        // Once the grace period elapses and the file is still gone: reports Gone.
+        assert_eq!(
+            settle_change(&file, &mut change, start + WATCH_MISSING_GRACE),
+            Settle::Gone
+        );
+
+        // If the file reappears before the grace period ends (atomic editor save),
+        // missing_since clears and the file settles Ready.
+        change.missing_since = Some(start);
+        std::fs::write(&file, b"8BPS").unwrap();
+        assert_eq!(
+            settle_change(&file, &mut change, start + Duration::from_millis(100)),
+            Settle::Wait
+        );
+        assert!(change.missing_since.is_none());
+        assert_eq!(
+            settle_change(&file, &mut change, start + Duration::from_millis(200)),
+            Settle::Ready
+        );
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

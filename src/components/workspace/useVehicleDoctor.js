@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { readDir, readTextFile } from "@tauri-apps/plugin-fs";
 import { buildVehicleReport } from "../../lib/pack-doctor.js";
-import { readModelResourceMeta } from "../../lib/resource-meta-files.js";
+import { indexYtdFiles, listResourceYtdFiles, readModelResourceMeta } from "../../lib/resource-meta-files.js";
 import { createEmptyResourceMeta, kitMatchesName, simulateVehicle } from "../../lib/vehicle-meta.js";
 import { doctorGenerator, errorText } from "./useDoctorReport.js";
 
@@ -12,20 +12,49 @@ const folderOf = (path) => String(path || "").replace(/[\\/][^\\/]*$/, "");
 
 export const vehicleModelName = (modelPath) => fileName(modelPath).replace(/\.(yft|clmesh)$/i, "").replace(/_hi$/i, "");
 
-export async function readModelTextures(modelPath, meta, modelName) {
-  const txdName = simulateVehicle(meta, modelName).txd.txdName || modelName;
-  const dir = modelPath.replace(/[\\/][^\\/]+$/, "");
-  const entries = await readDir(dir);
-  const dictionaries = entries.filter((entry) => !entry.isDirectory &&
-    [txdName.toLowerCase(), `${txdName.toLowerCase()}+hi`, modelName.toLowerCase()].includes(entry.name.replace(/\.ytd$/i, "").toLowerCase()) && /\.ytd$/i.test(entry.name));
-  if (!dictionaries.length) return null;
-  const exported = await Promise.all(dictionaries.map((entry) => invoke("export_ytd", { path: `${dir}/${entry.name}` })));
-  return exported.flatMap((listing) => listing.textures || []);
+export async function readModelTextures(modelPath, meta, modelName, { root = "", signal } = {}) {
+  const sim = simulateVehicle(meta, modelName);
+  const txdName = sim.txd.txdName || modelName;
+  const dir = folderOf(modelPath);
+  const { paths } = await listResourceYtdFiles(root, modelPath, { readDir, signal });
+  const index = indexYtdFiles(paths, dir);
+  const wantedNames = new Set([
+    txdName,
+    modelName,
+    ...(sim.txd.parentChain || []),
+    ...(meta?.residentTxds || []),
+  ].filter(Boolean).map((name) => name.toLowerCase()));
+  const dictionaryPaths = [];
+  const seen = new Set();
+  for (const base of wantedNames) {
+    for (const stem of [base, `${base}+hi`, `${base}_hi`]) {
+      for (const path of index.get(stem) || []) {
+        const key = path.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          dictionaryPaths.push(path);
+        }
+      }
+    }
+  }
+  if (!dictionaryPaths.length) return null;
+  const settled = await Promise.allSettled(dictionaryPaths.map((path) => invoke("export_ytd", { path })));
+  const textures = settled
+    .filter((entry) => entry.status === "fulfilled")
+    .flatMap((entry) => entry.value?.textures || []);
+  return textures.length ? textures : null;
 }
 
 export function simulateModel(scan, modelName, textures, modelInfo) {
+  const fromYtds = Array.isArray(textures) ? textures.map((texture) => texture.name).filter(Boolean) : null;
+  const fromBridge = Array.isArray(modelInfo?.availableTextureNames) && modelInfo.availableTextureNames.length > 0
+    ? modelInfo.availableTextureNames
+    : null;
+  const availableTextureNames = fromYtds || fromBridge
+    ? [...new Set([...(fromYtds || []), ...(fromBridge || [])])]
+    : undefined;
   return simulateVehicle(scan.meta, modelName, {
-    availableTextureNames: textures?.map((texture) => texture.name),
+    availableTextureNames,
     liveryTexturePrefix: modelInfo?.liveryTexturePrefix,
     lightBones: modelInfo?.lights?.lightBones,
   });
@@ -52,15 +81,14 @@ export async function readVehicleDoctorData(modelPath) {
 export const parentDictionaryNames = (parentChain) => (parentChain || []).filter((name) => name && !VANILLA_PARENT.test(name));
 export const ownDictionaryNames = (dictionaries) => (dictionaries || []).map((entry) => String(entry.name || fileName(entry.path)).toLowerCase());
 
-export async function readParentDictionaries(modelPath, wanted, own) {
+export async function readParentDictionaries(modelPath, wanted, own, { root = "" } = {}) {
   const dir = folderOf(modelPath);
-  let entries = [];
-  try { entries = await readDir(dir); } catch { entries = []; }
+  const { paths } = await listResourceYtdFiles(root, modelPath, { readDir }).catch(() => ({ paths: [] }));
+  const index = indexYtdFiles(paths, dir);
   const list = [];
   for (const name of wanted) {
-    const file = entries.find((entry) => !entry.isDirectory && entry.name.toLowerCase() === `${name.toLowerCase()}.ytd`);
-    if (!file || own.includes(file.name.toLowerCase())) continue;
-    const path = `${dir}/${file.name}`;
+    const path = index.get(name.toLowerCase())?.[0] || "";
+    if (!path || own.includes(fileName(path).toLowerCase())) continue;
     try {
       const listing = await invoke("export_ytd", { path });
       list.push({ name, path, textures: (listing?.textures || []).map((texture) => texture.name).filter(Boolean) });
@@ -100,7 +128,7 @@ async function readVehicleScan(modelPath, modelName) {
   try {
     await invoke("allow_model_resource", { path: modelPath });
     scan = { path: modelPath, status: "ready", ...(await readModelResourceMeta(modelPath, { readDir, readTextFile })) };
-    textures = await readModelTextures(modelPath, scan.meta, modelName);
+    textures = await readModelTextures(modelPath, scan.meta, modelName, { root: scan.root });
   } catch (error) {
     scan = { ...scan, meta: { ...scan.meta, errors: [...scan.meta.errors, { path: modelPath, message: errorText(error) }] } };
   }
@@ -113,7 +141,7 @@ export async function collectVehicleDoctor({ modelPath, modelInfo }) {
   const sim = modelName ? simulateModel(scan, modelName, textures, modelInfo) : null;
   const data = await readVehicleDoctorData(modelPath);
   const wanted = parentDictionaryNames(sim?.txd?.parentChain);
-  const parents = wanted.length ? await readParentDictionaries(modelPath, wanted, ownDictionaryNames(data.dictionaries)) : [];
+  const parents = wanted.length ? await readParentDictionaries(modelPath, wanted, ownDictionaryNames(data.dictionaries), { root: scan.root }) : [];
   return { modelPath, scan, sim, modelInfo, data, parents, generator: await doctorGenerator() };
 }
 

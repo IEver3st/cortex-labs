@@ -8,6 +8,9 @@ import { normalizePlateDefault, normalizeShowroomSubject } from "./studio-defaul
 import { SHOWROOM_FLOORS } from "./showroom-floors.js";
 import { normalizeVehiclePaint } from "./vehicle-paint.js";
 import { normalizeLightSwitches } from "./emergency-lights.js";
+import { elsRunning, normalizeElsPreview } from "./els-lights.js";
+import { normalizeSirenSource, resolveVehicleSirenSelection } from "./siren-source.js";
+import { planExtras } from "./vehicle-extras.js";
 
 export const PHOTO_KINDS = Object.freeze(["vehicle", "ped", "prop"]);
 export const PHOTO_OBJECT_LIMIT = 16;
@@ -16,6 +19,10 @@ export const PHOTO_MODEL_EXTENSIONS = Object.freeze({
   vehicle: ["yft"],
   prop: ["ydr", "yft", "ydd", "glb", "gltf"],
 });
+export const CUSTOM_LIVERY_EXTENSIONS = Object.freeze([
+  "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "tga", "dds", "psd", "pdn", "ai",
+]);
+const MAX_LABEL_LENGTH = 60;
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const GAME_NAME = /^[a-z0-9_-]{1,128}$/;
@@ -194,9 +201,10 @@ function baseName(path) {
   return String(path || "").split(/[\\/]/).pop() || "";
 }
 
-/** The label a row shows: the ped model, the game name, or the file name without its extension. */
+/** The label a row shows: custom label (saved vehicle), ped model, game name, or file stem. */
 export function objectLabel(object) {
   if (object?.kind === "ped") return object.ped?.gender === "female" ? "mp_f_freemode_01" : "mp_m_freemode_01";
+  if (typeof object?.label === "string" && object.label.trim()) return object.label.trim();
   if (object?.source === "file") return baseName(object.path).replace(/\.[^.]+$/, "") || "Model";
   return object?.name || "Object";
 }
@@ -262,20 +270,203 @@ function normalizeExtras(value) {
   return out;
 }
 
-/** Vehicle-only settings: paint, doors, roof, steering, mods, extras, livery, plate. */
+function normalizeExtrasDisabled(value, extrasOn = {}) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  for (const raw of value) {
+    if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim())) continue;
+    const index = Number(raw);
+    if (Number.isInteger(index) && index >= 0 && index < 100 && !extrasOn[index]) seen.add(index);
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+
+export function isCustomLiveryPath(path) {
+  const text = typeof path === "string" ? path.trim() : "";
+  const ext = (/\.([^.\\/]+)$/.exec(text)?.[1] || "").toLowerCase();
+  return Boolean(text) && CUSTOM_LIVERY_EXTENSIONS.includes(ext);
+}
+
+export function normalizeCustomLivery(value) {
+  if (typeof value === "string") {
+    const path = value.trim();
+    return isCustomLiveryPath(path) ? { path, stamp: 0 } : null;
+  }
+  if (!value || typeof value !== "object") return null;
+  const path = typeof value.path === "string" ? value.path.trim() : "";
+  if (!isCustomLiveryPath(path)) return null;
+  const stamp = Number.isFinite(value.stamp) && value.stamp > 0 ? Math.floor(value.stamp) : 0;
+  return { path, stamp };
+}
+
+export function normalizePhotoUlc(value) {
+  const source = value && typeof value === "object" ? value : {};
+  const buttons = Array.isArray(source.buttons)
+    ? [...new Set(source.buttons.filter((item) => Number.isInteger(item) && item >= 0 && item < 100))]
+    : [];
+  return {
+    motion: source.motion === "park" ? "park" : "drive",
+    buttons,
+  };
+}
+
+export function normalizePhotoEls(value, { defaultMode = "auto" } = {}) {
+  const source = value && typeof value === "object" ? value : {};
+  const fallback = defaultMode === "carcols" ? "carcols" : "auto";
+  const mode = source.mode === "els" || source.mode === "carcols" || source.mode === "auto" ? source.mode : fallback;
+  const rawPath = typeof source.vcfPath === "string" ? source.vcfPath.trim() : "";
+  const vcfPath = /\.xml$/i.test(rawPath) ? rawPath : "";
+  const vcfStamp = Number.isFinite(source.vcfStamp) && source.vcfStamp > 0 ? Math.floor(source.vcfStamp) : 0;
+  return {
+    mode,
+    vcfPath,
+    vcfStamp,
+    preview: normalizeElsPreview(source.preview),
+  };
+}
+
+/** Converts Photo Mode's vehicle extras state into the `state` shape `planExtras` expects. */
+export function photoVehicleExtrasState(vehicle) {
+  const overrides = {};
+  for (const key of Object.keys(vehicle?.extras || {})) {
+    const index = Number(key);
+    if (Number.isInteger(index) && vehicle.extras[key] === true) overrides[index] = true;
+  }
+  for (const index of vehicle?.extrasDisabled || []) {
+    if (Number.isInteger(index) && !(index in overrides)) overrides[index] = false;
+  }
+  return {
+    motion: vehicle?.ulc?.motion === "park" ? "park" : "drive",
+    buttons: Array.isArray(vehicle?.ulc?.buttons) ? vehicle.ulc.buttons : [],
+    overrides,
+  };
+}
+
+/**
+ * Single source of truth for a Photo Mode vehicle's active siren setting,
+ * ELS playback state, and auto/manual extras plans. Shared by the scene runner
+ * and the inspector so both always agree.
+ */
+export function resolvePhotoVehicleLightsState({
+  object,
+  setup = null,
+  carcolsFile = null,
+  elsData = null,
+  availableExtras = [],
+  lightExtras = {},
+} = {}) {
+  const vehicle = object?.vehicle;
+  const sirenSelection = resolveVehicleSirenSelection({
+    linkedSetting: setup?.sirenSetting || null,
+    linkedId: setup?.linkedSirenId ?? null,
+    resourceSirens: setup?.availableSirens || [],
+    customFile: carcolsFile?.path || vehicle?.sirenSource?.path || "",
+    customSirens: carcolsFile?.sirens || [],
+    customError: carcolsFile?.error || "",
+    source: vehicle?.sirenSource || null,
+    modelName: setup?.modelName || object?.name || "",
+  });
+  const elsPref = vehicle?.els || normalizePhotoEls(null);
+  const elsEnabled = elsPref.mode === "els"
+    ? true
+    : elsPref.mode === "carcols"
+      ? false
+      : Boolean(elsData?.config && elsData?.linkedEnabled);
+  const elsLive = elsEnabled && elsData?.config
+    ? { config: elsData.config, preview: elsPref.preview, pack: elsData.pack || null }
+    : null;
+  const elsActive = Boolean(elsLive) && elsRunning(elsLive.config, elsLive.preview);
+  const lights = normalizeLightSwitches(vehicle?.lights);
+  // While ELS mode is active with no loaded VCF, never fall back to carcols
+  // sirens that the ELS UI doesn't expose a switch for.
+  const effectiveSirens = elsEnabled ? elsActive : (lights.sirens && Boolean(sirenSelection.setting));
+  const effectiveSirenSetting = elsEnabled && !elsLive ? null : (sirenSelection.setting || null);
+  const effectiveSwitches = elsEnabled && !elsLive ? { ...lights, sirens: false } : lights;
+  const switchesForExtras = { ...lights, sirens: effectiveSirens };
+  const extrasState = photoVehicleExtrasState(vehicle);
+  const extrasPlan = planExtras({
+    available: availableExtras,
+    ulc: setup?.ulc || null,
+    lightExtras,
+    switches: switchesForExtras,
+    state: extrasState,
+  });
+  const autoPlan = planExtras({
+    available: availableExtras,
+    ulc: setup?.ulc || null,
+    lightExtras,
+    switches: switchesForExtras,
+    state: { motion: extrasState.motion, buttons: extrasState.buttons, overrides: {} },
+  });
+  return {
+    sirenSelection,
+    elsEnabled,
+    elsLive,
+    elsActive,
+    effectiveSirenSetting,
+    effectiveSwitches,
+    extrasPlan,
+    autoPlan,
+  };
+}
+
+/** Builds a Photo Mode vehicle partial from a Saved Vehicle entry (.yft only), or null. */
+export function photoVehicleFromSaved(saved) {
+  if (!saved || typeof saved !== "object") return null;
+  const modelPath = typeof saved.modelPath === "string" ? saved.modelPath.trim() : "";
+  if (!/\.yft$/i.test(modelPath)) return null;
+  const extras = {};
+  const extrasDisabled = [];
+  for (const [key, on] of Object.entries(saved.extras?.overrides || {})) {
+    const index = Number(key);
+    if (!Number.isInteger(index) || index < 0 || index >= 100) continue;
+    if (on === true) extras[index] = true;
+    else if (on === false) extrasDisabled.push(index);
+  }
+  const stem = baseName(modelPath).replace(/\.[^.]+$/, "");
+  const name = typeof saved.name === "string" ? saved.name.trim().slice(0, MAX_LABEL_LENGTH) : "";
+  return {
+    kind: "vehicle",
+    source: "file",
+    path: modelPath,
+    label: name && name.toLowerCase() !== stem.toLowerCase() ? name : "",
+    vehicle: normalizeVehicleSettings({
+      paint: saved.paint,
+      mods: saved.mods ? { kit: saved.mods.kitName || "", slots: saved.mods.mods || {} } : undefined,
+      livery: saved.livery,
+      customLivery: saved.texturePath ? { path: saved.texturePath, stamp: 0 } : null,
+      extras,
+      extrasDisabled,
+      ulc: { motion: saved.extras?.motion, buttons: saved.extras?.buttons },
+      plate: saved.plate || undefined,
+      els: { mode: "auto" },
+    }),
+  };
+}
+
+/** Vehicle-only settings: paint, doors, roof, steering, mods, extras, livery, plate, lights, ELS. */
 export function normalizeVehicleSettings(value) {
   const source = value && typeof value === "object" ? value : {};
+  const extras = normalizeExtras(source.extras);
+  // Scenes saved before Photo Mode supported ELS keep carcols lighting so an
+  // ELS-linked vehicle with sirens on doesn't go dark on restore.
+  const isLegacySave = source.els === undefined && Boolean(source.paint || source.doors || source.lights || source.mods || source.plate);
   return {
     paint: normalizeVehiclePaint(source.paint),
     doors: normalizeDoors(source.doors),
     roof: clamp(source.roof, 0, 1, 0),
     steering: clamp(source.steering, -STEERING_LIMIT, STEERING_LIMIT, 0),
     mods: normalizeVehicleMods(source.mods),
-    extras: normalizeExtras(source.extras),
+    extras,
+    extrasDisabled: normalizeExtrasDisabled(source.extrasDisabled, extras),
+    ulc: normalizePhotoUlc(source.ulc),
     livery: Number.isInteger(source.livery) && source.livery >= 0 && source.livery < 100 ? source.livery : null,
+    customLivery: normalizeCustomLivery(source.customLivery),
     plate: normalizePlateDefault(source.plate),
     // Sirens, headlights, brakes, indicators and extra lamps, as the Livery viewer's light preview takes them.
     lights: normalizeLightSwitches(source.lights),
+    sirenSource: normalizeSirenSource(source.sirenSource),
+    els: normalizePhotoEls(source.els, { defaultMode: isLegacySave ? "carcols" : "auto" }),
   };
 }
 
@@ -345,6 +536,8 @@ export function normalizePhotoObject(value) {
     if (!GAME_NAME.test(name)) return null;
     object.name = name;
   }
+  const label = typeof value.label === "string" ? value.label.trim().slice(0, MAX_LABEL_LENGTH) : "";
+  if (label) object.label = label;
   if (kind === "vehicle") {
     object.vehicle = normalizeVehicleSettings(value.vehicle);
   }
