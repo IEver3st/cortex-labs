@@ -1953,24 +1953,26 @@ public static partial class Program
             if (seen.Add(nextPath)) candidates.Add(nextPath);
         }
 
-        addCandidate(Path.Combine(parent, $"{stem}.ytd"));
-
         if (stem.EndsWith("_hi", StringComparison.OrdinalIgnoreCase))
         {
             var stripped = stem[..^3];
+            addCandidate(Path.Combine(parent, $"{stem}.ytd"));
             addCandidate(Path.Combine(parent, $"{stripped}+hi.ytd"));
             addCandidate(Path.Combine(parent, $"{stripped}.ytd"));
         }
         else if (stem.EndsWith("+hi", StringComparison.OrdinalIgnoreCase))
         {
             var stripped = stem[..^3];
+            addCandidate(Path.Combine(parent, $"{stem}.ytd"));
             addCandidate(Path.Combine(parent, $"{stripped}_hi.ytd"));
             addCandidate(Path.Combine(parent, $"{stripped}.ytd"));
         }
         else
         {
+            // GTA V streams +hi.ytd as the HD override over the base .ytd.
             addCandidate(Path.Combine(parent, $"{stem}+hi.ytd"));
             addCandidate(Path.Combine(parent, $"{stem}_hi.ytd"));
+            addCandidate(Path.Combine(parent, $"{stem}.ytd"));
         }
 
         return candidates;
@@ -2297,7 +2299,7 @@ public static partial class Program
             ? context.EnumerateRequestedTxdNames().ToList()
             : new List<string> { GetInputModelStem(inputPath) };
         var isHiInput = Path.GetFileNameWithoutExtension(inputPath)?.EndsWith("_hi", StringComparison.OrdinalIgnoreCase) == true;
-        var suffixes = isHiInput ? new[] { "_hi.ytd", "+hi.ytd", ".ytd" } : new[] { ".ytd", "+hi.ytd", "_hi.ytd" };
+        var suffixes = isHiInput ? new[] { "_hi.ytd", "+hi.ytd", ".ytd" } : new[] { "+hi.ytd", "_hi.ytd", ".ytd" };
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var txdName in requestedNames)
@@ -2845,6 +2847,10 @@ public static partial class Program
             {
                 var key = NormalizeTextureLookupKey(job.Name);
                 if (!library.ByName.ContainsKey(key)) library.ByName[key] = entry;
+                if (job.Texture.NameHash != 0 && !library.ByHash.ContainsKey(job.Texture.NameHash))
+                {
+                    library.ByHash[job.Texture.NameHash] = entry;
+                }
             }
         }
     }

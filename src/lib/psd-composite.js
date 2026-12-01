@@ -13,6 +13,7 @@ import {
   inspectPsdHeader,
   resolvePsdPattern,
 } from "./psd-patterns.js";
+import { applyTolerantPsdDescriptors } from "./psd-descriptors.js";
 import {
   applyAdjustmentLayer,
   blendRgbaBuffers,
@@ -121,8 +122,11 @@ export function psdTreeNeedsPatterns(layers, { includeHidden = false } = {}) {
     if (layer.vectorFill?.type === "pattern") return true;
     const fx = layer.effects;
     if (fx && !fx.disabled) {
-      if (fx.patternOverlay && fx.patternOverlay.enabled !== false) return true;
-      if (Array.isArray(fx.stroke) && fx.stroke.some((s) => s && s.enabled !== false && s.fillType === "pattern")) {
+      const pos = Array.isArray(fx.patternOverlay)
+        ? fx.patternOverlay
+        : (fx.patternOverlay ? [fx.patternOverlay] : []);
+      if (pos.some((po) => po && po.enabled !== false && po.present !== false)) return true;
+      if (Array.isArray(fx.stroke) && fx.stroke.some((s) => s && s.enabled !== false && s.present !== false && s.fillType === "pattern")) {
         return true;
       }
     }
@@ -1347,6 +1351,7 @@ export function decodePsdImage(bytes, readPsdFn, { createCanvas } = {}) {
     }
 
     if (full?.children?.length) {
+      applyTolerantPsdDescriptors(full, bytes, headerInfo, warnings);
       let patterns = null;
       if (psdTreeNeedsPatterns(full.children)) {
         patterns = extractPsdPatterns(bytes, headerInfo);

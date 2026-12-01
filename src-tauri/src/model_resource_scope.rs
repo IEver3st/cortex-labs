@@ -172,7 +172,7 @@ fn sibling_ytd_names(stem: &str) -> Vec<String> {
             format!("{stripped}.ytd"),
         ]
     } else {
-        vec![format!("{stem}.ytd"), format!("{stem}+hi.ytd")]
+        vec![format!("{stem}+hi.ytd"), format!("{stem}.ytd")]
     }
 }
 
@@ -767,17 +767,17 @@ mod tests {
     fn non_ascii_and_short_hi_stems_never_panic_in_sibling_ytd_names() {
         assert_eq!(
             sibling_ytd_names("straßen"),
-            vec!["straßen.ytd", "straßen+hi.ytd"]
+            vec!["straßen+hi.ytd", "straßen.ytd"]
         );
         assert_eq!(
             sibling_ytd_names("policía1"),
-            vec!["policía1.ytd", "policía1+hi.ytd"]
+            vec!["policía1+hi.ytd", "policía1.ytd"]
         );
         assert_eq!(
             sibling_ytd_names("テスト1"),
-            vec!["テスト1.ytd", "テスト1+hi.ytd"]
+            vec!["テスト1+hi.ytd", "テスト1.ytd"]
         );
-        assert_eq!(sibling_ytd_names("_hi"), vec!["_hi.ytd", "_hi+hi.ytd"]);
+        assert_eq!(sibling_ytd_names("_hi"), vec!["_hi+hi.ytd", "_hi.ytd"]);
         assert_eq!(
             sibling_ytd_names("straßen_hi"),
             vec!["straßen_hi.ytd", "straßen+hi.ytd", "straßen.ytd"]

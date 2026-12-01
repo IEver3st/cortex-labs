@@ -4,6 +4,20 @@ All notable changes to Cortex Studio are documented here.
 
 ---
 
+## [6.5.5] - 2026-12-01
+
+Fixes high-resolution `+hi.ytd` liveries being overridden by base `.ytd` files on base `.yft` vehicles, rescues Photoshop Layer Styles that `ag-psd` silently dropped on real-world PSDs, and fixes 300 PPI strokes and patterns being over-scaled 4.17×.
+
+### Fixed
+
+- **High-resolution `+hi.ytd` liveries ignored when opening base `.yft` models** — When a vehicle ships both `<model>.ytd` and `<model>+hi.ytd` (or `_hi.ytd`), opening the base `<model>.yft` previously loaded the base `.ytd` first instead of the HD `+hi.ytd` override, so the initial vehicle view showed the older or lower-resolution texture until a livery slot was manually clicked in the **Liveries** panel. The CodeWalker bridge, Rust sibling-dictionary scope, and lens-texture helpers now prefer `+hi.ytd` / `_hi.ytd` before the base `.ytd` (matching GTA V streaming and the Liveries panel), register hash lookups during batch texture export, and bump the `yft-cache` revision (`v22`) so previously cached parses refresh automatically.
+- **Photoshop `.psd` Layer Styles dropped on real-world files or over-scaled at 300 PPI** — Added a tolerant binary Action Descriptor reader (`src/lib/psd-descriptors.js`) for `lmfx`, `lfx2`, `PtFl`, `GdFl`, `SoCo`, and `vscg` (including `Lr16`/`Lr32` layer blocks) and hardened `Patt`/`Pat2`/`Pat3` pattern scanning:
+  - Rescues Pattern Overlay, Stroke, Drop Shadow, and other Layer Styles when `ag-psd` silently throws on real Photoshop descriptors (`Ckmt` spread/choke stored as Percent, `Clry.FrgC`/`Clry.BckC` foreground/background gradient stops, `Stripes` gradient interpolation, Pantone/Book colors, missing contour curves, or missing `masterFXSwitch`), preserves `lmfx` multi-effects when a trailing `lfx2` block is present, preserves `PtFl` pattern scale and angle, uses Photoshop's `0..4096` gradient stop scale regardless of smoothness, and emits an explicit caution note instead of dropping styles silently.
+  - Stopped multiplying stroke, shadow, glow, and pattern sizes by top-level `lfx2['Scl ']` (which Photoshop stores as `documentPPI / 72 * 100`, e.g. `416.67%` on every 300 PPI document, previously blowing up strokes and patterns by 4.17× and letting thin inside strokes fill entire letters solid black).
+  - Hardened `Patt`/`Pat2`/`Pat3` extraction with signature realignment and fallback scanning past misaligned global blocks, plus 1-bit/32-bit/Lab pattern decoding and single-pass inset transparency alpha handling.
+
+---
+
 ## [6.5.4] - 2026-12-01
 
 Fixes Photoshop `.psd` Pattern Overlays, Pattern/Gradient Fill layers, Strokes, Drop/Inner Shadows, Glows, dual masks, and Fill 0% layers not rendering when saved without Maximize Compatibility or composited in Variant Builder.

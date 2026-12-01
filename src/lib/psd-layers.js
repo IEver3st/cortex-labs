@@ -15,6 +15,7 @@ import { detectPsdBitDepth, getFileExtension } from "./viewer-utils";
 import { readPsdAsync } from "./psd-reader";
 import { flattenPdnLayersAsync, readPdnLayersAsync } from "./pdn-reader";
 import { compositePsdLayersToImageData, inspectPsdHeader, psdTreeNeedsPatterns } from "./psd-composite.js";
+import { applyTolerantPsdDescriptors } from "./psd-descriptors.js";
 import { extractPsdPatterns } from "./psd-patterns.js";
 
 const FLAT_LAYER_ID = "__layer_source__/image";
@@ -704,6 +705,11 @@ async function loadPsdCompositeSource(filePath, readBytes) {
     skipCompositeImageData: true,
     skipLayerImageData: false,
   });
+  const parseWarnings = [];
+  applyTolerantPsdDescriptors(psd, bytes, header, parseWarnings);
+  if (parseWarnings.length > 0) {
+    console.warn(`[PSD Variant] ${[...new Set(parseWarnings)].join("; ")}`);
+  }
   snapshotHiddenFlags(psd.children || []);
   // Variants can unhide layers that start hidden in the source PSD, so scan all layers for patterns.
   const patterns = psdTreeNeedsPatterns(psd.children || [], { includeHidden: true })

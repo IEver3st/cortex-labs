@@ -28,7 +28,7 @@ export function siblingYtdNames(modelFileName) {
   if (!stem) return [];
   if (/_hi$/i.test(stem)) return [`${stem}.ytd`, `${stem.slice(0, -3)}+hi.ytd`, `${stem.slice(0, -3)}.ytd`];
   if (/\+hi$/i.test(stem)) return [`${stem}.ytd`, `${stem.slice(0, -3)}_hi.ytd`, `${stem.slice(0, -3)}.ytd`];
-  return [`${stem}.ytd`, `${stem}+hi.ytd`];
+  return [`${stem}+hi.ytd`, `${stem}.ytd`];
 }
 
 /**

@@ -1060,3 +1060,545 @@ test("inspectPsdHeader rejects non-PSD and truncated buffers without throwing", 
   assert.equal(info.layerCount, null);
   assert.equal(info.hasMergedTransparency, null);
 });
+
+/* ─── Real-Photoshop binary descriptor & Path B regressions ─── */
+
+function f64be(v) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setFloat64(0, v, false);
+  return b;
+}
+
+function descKey(key) {
+  if (key.length === 4) return concatBytes([u32be(0), asciiBytes(key)]);
+  return concatBytes([u32be(key.length), asciiBytes(key)]);
+}
+
+function descObj(classId, entries) {
+  const parts = [utf16beWithLen(""), descKey(classId), u32be(entries.length)];
+  for (const [k, type, valBytes] of entries) {
+    parts.push(descKey(k), asciiBytes(type), valBytes);
+  }
+  return concatBytes(parts);
+}
+
+const descBool = (v) => new Uint8Array([v ? 1 : 0]);
+const descUntF = (unit4, val) => concatBytes([asciiBytes(unit4), f64be(val)]);
+const descEnum = (typeId, code) => concatBytes([descKey(typeId), descKey(code)]);
+const descText = (s) => utf16beWithLen(s);
+const descList = (items) => concatBytes([u32be(items.length), ...items.map(([t, b]) => concatBytes([asciiBytes(t), b]))]);
+const descRgb = (r, g, b) => descObj("RGBC", [["Rd  ", "doub", f64be(r)], ["Grn ", "doub", f64be(g)], ["Bl  ", "doub", f64be(b)]]);
+
+/** Appends a raw `8BIM<key>` additional info block to layer `layerIndex` inside a PSD buffer. */
+function injectLayerAdditionalBlock(psdBytes, layerIndex, key, payload) {
+  const dv = new DataView(psdBytes.buffer, psdBytes.byteOffset, psdBytes.byteLength);
+  let off = 26;
+  off += 4 + dv.getUint32(off, false); // Color Mode Data
+  off += 4 + dv.getUint32(off, false); // Image Resources
+  const lmiLenOff = off;
+  const lmiLen = dv.getUint32(off, false);
+  const layerInfoLenOff = off + 4;
+  const layerInfoLen = dv.getUint32(layerInfoLenOff, false);
+  let cur = layerInfoLenOff + 4;
+  const rawCount = dv.getInt16(cur, false);
+  cur += 2;
+  const layerCount = Math.abs(rawCount);
+  assert.ok(layerIndex < layerCount, "layerIndex within layerCount");
+
+  let targetExtraLenOff = -1;
+  let targetExtraEnd = -1;
+  for (let i = 0; i < layerCount; i += 1) {
+    cur += 16; // rect
+    const chCount = dv.getUint16(cur, false);
+    cur += 2 + chCount * 6;
+    cur += 12; // 8BIM + blend + flags
+    const extraLenOff = cur;
+    const extraLen = dv.getUint32(extraLenOff, false);
+    const extraEnd = extraLenOff + 4 + extraLen;
+    if (i === layerIndex) {
+      targetExtraLenOff = extraLenOff;
+      targetExtraEnd = extraEnd;
+      break;
+    }
+    cur = extraEnd;
+  }
+  assert.ok(targetExtraEnd > 0, "found target layer record");
+
+  const pad = payload.byteLength & 1;
+  const block = concatBytes([asciiBytes("8BIM"), asciiBytes(key), u32be(payload.byteLength), payload, new Uint8Array(pad)]);
+  const combined = concatBytes([psdBytes.subarray(0, targetExtraEnd), block, psdBytes.subarray(targetExtraEnd)]);
+  const outDv = new DataView(combined.buffer, combined.byteOffset, combined.byteLength);
+  const oldExtraLen = dv.getUint32(targetExtraLenOff, false);
+  outDv.setUint32(targetExtraLenOff, oldExtraLen + block.byteLength, false);
+  outDv.setUint32(layerInfoLenOff, layerInfoLen + block.byteLength, false);
+  outDv.setUint32(lmiLenOff, lmiLen + block.byteLength, false);
+  return combined;
+}
+
+test("tolerant descriptor recovery rescues silver-leaf Pattern Overlay + Stroke when ag-psd throws on Ckmt Percent, Clry.FrgC, Stripes, or Book color", () => {
+  const w = 24;
+  const h = 24;
+  const patId = "real-ps-silver";
+  const silverPat = buildPatternRecord({
+    id: patId,
+    name: "Silver Leaf",
+    width: 2,
+    height: 2,
+    rgba: solidRgba(2, 2, 205, 210, 218, 255).data,
+  });
+
+  // Base Maximize-Compatibility-OFF PSD with white background + centered black text glyph box.
+  const basePsd = writePsdUint8Array({
+    width: w,
+    height: h,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    imageData: solidRgba(w, h, 255, 255, 255, 255),
+    children: [
+      { name: "BG", top: 0, left: 0, bottom: h, right: w, imageData: solidRgba(w, h, 255, 255, 255, 255) },
+      { name: "ENGINE 4", top: 6, left: 6, bottom: 18, right: 18, imageData: solidRgba(12, 12, 0, 0, 0, 255) },
+    ],
+  });
+  const withPatt = injectGlobalAdditionalBlock(basePsd, "Patt", silverPat);
+
+  // Craft a real-Photoshop `lfx2` containing:
+  //  - Top-level `Scl ` = 416.6667% (300 PPI document!)
+  //  - `patternFill` (Silver Leaf @ 100%)
+  //  - `FrFX` (2px black inside stroke + stale default Grad with `Clry.FrgC` missing `Clr `!)
+  //  - `DrSh` with `Ckmt` in `#Prc` (Percent — throws inside ag-psd!)
+  //  - `GrFl` (disabled) with `gs99: Stripes` (`GImt.Strp` — throws inside ag-psd!)
+  //  - `SoFi` (disabled) with Pantone `BkCl` (no RGB keys — throws inside ag-psd!)
+  const lfx2Desc = descObj("Lefx", [
+    ["Scl ", "UntF", descUntF("#Prc", 416.6666667)],
+    ["masterFXSwitch", "bool", descBool(true)],
+    ["patternFill", "Objc", descObj("patternFill", [
+      ["enab", "bool", descBool(true)],
+      ["present", "bool", descBool(true)],
+      ["Md  ", "enum", descEnum("BlnM", "Nrml")],
+      ["Opct", "UntF", descUntF("#Prc", 100)],
+      ["Ptrn", "Objc", descObj("Ptrn", [["Nm  ", "TEXT", descText("Silver Leaf")], ["Idnt", "TEXT", descText(patId)]])],
+      ["Scl ", "UntF", descUntF("#Prc", 100)],
+      ["Algn", "bool", descBool(true)],
+    ])],
+    ["FrFX", "Objc", descObj("FrFX", [
+      ["enab", "bool", descBool(true)],
+      ["present", "bool", descBool(true)],
+      ["Styl", "enum", descEnum("FStl", "InsF")],
+      ["PntT", "enum", descEnum("FrFl", "SClr")],
+      ["Md  ", "enum", descEnum("BlnM", "Nrml")],
+      ["Opct", "UntF", descUntF("#Prc", 100)],
+      ["Sz  ", "UntF", descUntF("#Pxl", 2)],
+      ["Clr ", "Objc", descRgb(10, 10, 10)],
+      ["Grad", "Objc", descObj("Grdn", [
+        ["Nm  ", "TEXT", descText("FG to BG")],
+        ["GrdF", "enum", descEnum("GrdF", "CstS")],
+        ["Intr", "doub", f64be(4096)],
+        ["Clrs", "VlLs", descList([
+          ["Objc", descObj("Clrt", [["Type", "enum", descEnum("Clry", "FrgC")], ["Lctn", "long", i32be(0)], ["Mdpn", "long", i32be(50)]])],
+          ["Objc", descObj("Clrt", [["Type", "enum", descEnum("Clry", "BckC")], ["Lctn", "long", i32be(4096)], ["Mdpn", "long", i32be(50)]])],
+        ])],
+      ])],
+    ])],
+    ["DrSh", "Objc", descObj("DrSh", [
+      ["enab", "bool", descBool(true)],
+      ["present", "bool", descBool(true)],
+      ["Md  ", "enum", descEnum("BlnM", "Mltp")],
+      ["Clr ", "Objc", descRgb(0, 0, 0)],
+      ["Opct", "UntF", descUntF("#Prc", 60)],
+      ["lagl", "UntF", descUntF("#Ang", 135)],
+      ["Dstn", "UntF", descUntF("#Pxl", 2)],
+      ["Ckmt", "UntF", descUntF("#Prc", 20)],
+      ["blur", "UntF", descUntF("#Pxl", 2)],
+    ])],
+    ["GrFl", "Objc", descObj("GrFl", [
+      ["enab", "bool", descBool(false)],
+      ["present", "bool", descBool(true)],
+      ["gs99", "enum", descEnum("GImt", "Strp")],
+    ])],
+    ["SoFi", "Objc", descObj("SoFi", [
+      ["enab", "bool", descBool(false)],
+      ["present", "bool", descBool(true)],
+      ["Clr ", "Objc", descObj("BkCl", [["Bk  ", "TEXT", descText("PANTONE")], ["Nm  ", "TEXT", descText("PANTONE 877 C")]])],
+    ])],
+  ]);
+  const lfx2Payload = concatBytes([u32be(0), u32be(16), lfx2Desc]);
+  const realPsd = injectLayerAdditionalBlock(withPatt, 1, "lfx2", lfx2Payload);
+
+  // Confirm raw ag-psd silently drops ALL effects on this layer!
+  const rawParsed = readPsd(realPsd, { skipThumbnail: true, skipCompositeImageData: true, useImageData: true });
+  assert.equal(rawParsed.children[1].effects, undefined, "raw ag-psd silently drops the entire lfx2 block");
+
+  // Confirm our decoder rescues Pattern Overlay + 2px inside Stroke (NOT blown up 4.17x by 300 PPI Scl)!
+  const decoded = decodePsdImage(realPsd, readPsd);
+  assert.equal(decoded.source, "layers");
+
+  // Center of letter box (12, 12) MUST be silver leaf (205, 210, 218), NOT solid black!
+  const centerIdx = (12 * w + 12) * 4;
+  assert.equal(decoded.data[centerIdx], 205);
+  assert.equal(decoded.data[centerIdx + 1], 210);
+  assert.equal(decoded.data[centerIdx + 2], 218);
+
+  // Inside edge of letter box (6, 12) MUST be the 2px black stroke (10, 10, 10), proving stroke stayed 2px at 300 PPI!
+  const edgeIdx = (12 * w + 6) * 4;
+  assert.ok(decoded.data[edgeIdx] < 40 && decoded.data[edgeIdx + 1] < 40 && decoded.data[edgeIdx + 2] < 40);
+
+  // Drop shadow just outside bottom-right (19, 19) darkened white background!
+  const shadowIdx = (19 * w + 19) * 4;
+  assert.ok(decoded.data[shadowIdx] < 250, `drop shadow should darken background, got ${decoded.data[shadowIdx]}`);
+
+  // Pantone book color emitted a visible warning rather than failing silently.
+  assert.ok(decoded.warnings.some((msg) => /PANTONE 877 C/i.test(msg)));
+});
+
+test("lmfx multi-effects are preserved even when lfx2 appears later on the same layer, and omitted masterFXSwitch stays enabled", () => {
+  const w = 24;
+  const h = 24;
+  const basePsd = writePsdUint8Array({
+    width: w,
+    height: h,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    imageData: solidRgba(w, h, 255, 255, 255, 255),
+    children: [
+      { name: "BG", top: 0, left: 0, bottom: h, right: w, imageData: solidRgba(w, h, 255, 255, 255, 255) },
+      { name: "Badge", top: 8, left: 8, bottom: 16, right: 16, imageData: solidRgba(8, 8, 255, 255, 255, 255) },
+    ],
+  });
+
+  // lmfx has TWO outside strokes: inner 2px red, outer 5px blue, and intentionally omits masterFXSwitch.
+  const mkStroke = (sizePx, r, g, b) => descObj("FrFX", [
+    ["enab", "bool", descBool(true)],
+    ["present", "bool", descBool(true)],
+    ["Styl", "enum", descEnum("FStl", "OutF")],
+    ["PntT", "enum", descEnum("FrFl", "SClr")],
+    ["Md  ", "enum", descEnum("BlnM", "Nrml")],
+    ["Opct", "UntF", descUntF("#Prc", 100)],
+    ["Sz  ", "UntF", descUntF("#Pxl", sizePx)],
+    ["Clr ", "Objc", descRgb(r, g, b)],
+  ]);
+  const lmfxPayload = concatBytes([
+    u32be(0),
+    u32be(16),
+    descObj("Lefx", [
+      ["frameFXMulti", "VlLs", descList([["Objc", mkStroke(2, 230, 20, 20)], ["Objc", mkStroke(5, 20, 40, 230)]])],
+    ]),
+  ]);
+  // Legacy lfx2 written AFTER lmfx with only the single red stroke.
+  const lfx2Payload = concatBytes([
+    u32be(0),
+    u32be(16),
+    descObj("Lefx", [
+      ["masterFXSwitch", "bool", descBool(true)],
+      ["FrFX", "Objc", mkStroke(2, 230, 20, 20)],
+    ]),
+  ]);
+
+  let psd = injectLayerAdditionalBlock(basePsd, 1, "lmfx", lmfxPayload);
+  psd = injectLayerAdditionalBlock(psd, 1, "lfx2", lfx2Payload);
+
+  const decoded = decodePsdImage(psd, readPsd);
+  // 1px outside box (7, 12) = red inner stroke
+  const innerRing = (12 * w + 7) * 4;
+  assert.ok(decoded.data[innerRing] > 180 && decoded.data[innerRing + 2] < 60);
+  // 4px outside box (4, 12) = blue outer stroke preserved from lmfx (not wiped by trailing lfx2!)
+  const outerRing = (12 * w + 4) * 4;
+  assert.ok(decoded.data[outerRing + 2] > 180 && decoded.data[outerRing] < 60);
+});
+
+test("PtFl pattern fill preserves Scl (scale) and Angl (angle) dropped by ag-psd", () => {
+  const w = 8;
+  const h = 8;
+  // 4x4 pattern: left half (x=0,1) red, right half (x=2,3) blue.
+  const patRgba = new Uint8ClampedArray(4 * 4 * 4);
+  for (let y = 0; y < 4; y += 1) {
+    for (let x = 0; x < 4; x += 1) {
+      const i = (y * 4 + x) * 4;
+      patRgba[i] = x < 2 ? 255 : 0;
+      patRgba[i + 2] = x < 2 ? 0 : 255;
+      patRgba[i + 3] = 255;
+    }
+  }
+  const patId = "ptfl-scale-test";
+  const patRec = buildPatternRecord({ id: patId, name: "Split", width: 4, height: 4, rgba: patRgba });
+
+  const basePsd = writePsdUint8Array({
+    width: w,
+    height: h,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    imageData: solidRgba(w, h, 255, 255, 255, 255),
+    children: [
+      { name: "PatternFill", top: 0, left: 0, bottom: 0, right: 0 },
+    ],
+  });
+  const ptflDesc = descObj("patternLayer", [
+    ["Ptrn", "Objc", descObj("Ptrn", [["Nm  ", "TEXT", descText("Split")], ["Idnt", "TEXT", descText(patId)]])],
+    ["Scl ", "UntF", descUntF("#Prc", 200)],
+    ["Angl", "UntF", descUntF("#Ang", 0)],
+    ["Lnkd", "bool", descBool(true)],
+  ]);
+  let psd = injectLayerAdditionalBlock(basePsd, 0, "PtFl", concatBytes([u32be(16), ptflDesc]));
+  psd = injectGlobalAdditionalBlock(psd, "Patt", patRec);
+
+  const decoded = decodePsdImage(psd, readPsd);
+  // At 200% scale, the 2px-wide red half spans x=0..2 (at 100% scale x=2 would already be blue).
+  assert.ok(decoded.data[0] > 200 && decoded.data[2] < 50, "x=0 should be red");
+  assert.ok(decoded.data[8] > 200 && decoded.data[10] < 50, "x=2 should still be red at 200% scale");
+  assert.ok(decoded.data[16] < 50 && decoded.data[18] > 200, "x=4 should switch to blue");
+
+  // Also verify 90° rotation rotates the vertical split into a horizontal split.
+  const ptflRotDesc = descObj("patternLayer", [
+    ["Ptrn", "Objc", descObj("Ptrn", [["Nm  ", "TEXT", descText("Split")], ["Idnt", "TEXT", descText(patId)]])],
+    ["Scl ", "UntF", descUntF("#Prc", 100)],
+    ["Angl", "UntF", descUntF("#Ang", 90)],
+    ["Lnkd", "bool", descBool(true)],
+  ]);
+  let psdRot = injectLayerAdditionalBlock(basePsd, 0, "PtFl", concatBytes([u32be(16), ptflRotDesc]));
+  psdRot = injectGlobalAdditionalBlock(psdRot, "Patt", patRec);
+  const decodedRot = decodePsdImage(psdRot, readPsd);
+  // Along x=0: y=0 and y=2 differ (horizontal stripes), whereas x=0 and x=2 at y=0 match!
+  const p00 = decodedRot.data[0];
+  const p20 = decodedRot.data[2 * 4];
+  const p02 = decodedRot.data[(2 * w) * 4];
+  assert.equal(p00, p20, "rotated 90° pattern should stay uniform along x");
+  assert.notEqual(p00, p02, "rotated 90° pattern should alternate along y");
+});
+
+test("post-order descriptor matching pairs nested groups and duplicate layer names 1-to-1", () => {
+  const w = 12;
+  const h = 12;
+  const basePsd = writePsdUint8Array({
+    width: w,
+    height: h,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    imageData: solidRgba(w, h, 255, 255, 255, 255),
+    children: [
+      { name: "BG", top: 0, left: 0, bottom: h, right: w, imageData: solidRgba(w, h, 255, 255, 255, 255) },
+      {
+        name: "EmptyFolder",
+        opened: true,
+        children: [],
+      },
+      {
+        name: "TextGroup",
+        opened: true,
+        children: [
+          { name: "Label", top: 0, left: 0, bottom: 6, right: 6, imageData: solidRgba(6, 6, 0, 0, 0, 255) },
+          { name: "Label", top: 6, left: 6, bottom: 12, right: 12, imageData: solidRgba(6, 6, 0, 0, 0, 255) },
+        ],
+      },
+    ],
+  });
+  // Binary layer order written by ag-psd:
+  // 0: BG, 1: </EmptyFolder>, 2: EmptyFolder, 3: </TextGroup>, 4: Label(top-left), 5: Label(bottom-right), 6: TextGroup
+  // Attach green Color Overlay with Ckmt Percent (crashes ag-psd) to record 5 (second "Label" only!).
+  const lfx2Payload = concatBytes([
+    u32be(0),
+    u32be(16),
+    descObj("Lefx", [
+      ["masterFXSwitch", "bool", descBool(true)],
+      ["SoFi", "Objc", descObj("SoFi", [
+        ["enab", "bool", descBool(true)],
+        ["present", "bool", descBool(true)],
+        ["Md  ", "enum", descEnum("BlnM", "Nrml")],
+        ["Opct", "UntF", descUntF("#Prc", 100)],
+        ["Clr ", "Objc", descRgb(30, 220, 60)],
+      ])],
+      ["DrSh", "Objc", descObj("DrSh", [
+        ["enab", "bool", descBool(false)],
+        ["Ckmt", "UntF", descUntF("#Prc", 15)],
+      ])],
+    ]),
+  ]);
+  const psd = injectLayerAdditionalBlock(basePsd, 5, "lfx2", lfx2Payload);
+  const decoded = decodePsdImage(psd, readPsd);
+  // First "Label" at (2, 2) stays black (0, 0, 0); second "Label" at (8, 8) gets green (30, 220, 60).
+  const firstIdx = (2 * w + 2) * 4;
+  const secondIdx = (8 * w + 8) * 4;
+  assert.equal(decoded.data[firstIdx], 0);
+  assert.equal(decoded.data[firstIdx + 1], 0);
+  assert.equal(decoded.data[secondIdx], 30);
+  assert.equal(decoded.data[secondIdx + 1], 220);
+  assert.equal(decoded.data[secondIdx + 2], 60);
+});
+
+test("extractPsdPatterns recovers Patt block even after a corrupt/misaligned preceding global block", () => {
+  const basePsd = writePsdUint8Array({
+    width: 4,
+    height: 4,
+    imageData: solidRgba(4, 4, 0, 0, 0, 255),
+    children: [{ name: "L", top: 0, left: 0, bottom: 4, right: 4, imageData: solidRgba(4, 4, 0, 0, 0, 255) }],
+  });
+  const patRec = buildPatternRecord({
+    id: "after-corrupt",
+    name: "Resilient Silver",
+    width: 2,
+    height: 2,
+    rgba: solidRgba(2, 2, 212, 216, 222, 255).data,
+  });
+
+  // Inject a preceding bogus block with 3 bytes of non-zero trailing garbage (breaking strict offset walking),
+  // followed by a valid `8BIMPatt` block!
+  const bogusAndPatt = concatBytes([
+    asciiBytes("8BIMXXXX"),
+    u32be(999999), // bogus length exceeding section -> forces structured walker to stop
+    new Uint8Array([0xaa, 0xbb, 0xcc]),
+    asciiBytes("8BIMPatt"),
+    u32be(patRec.byteLength),
+    patRec,
+  ]);
+  const dv = new DataView(basePsd.buffer, basePsd.byteOffset, basePsd.byteLength);
+  let off = 26;
+  off += 4 + dv.getUint32(off, false);
+  off += 4 + dv.getUint32(off, false);
+  const lmiLenOff = off;
+  const lmiLen = dv.getUint32(off, false);
+  const lmiEnd = off + 4 + lmiLen;
+  const spliced = concatBytes([basePsd.subarray(0, lmiEnd), bogusAndPatt, basePsd.subarray(lmiEnd)]);
+  new DataView(spliced.buffer).setUint32(lmiLenOff, lmiLen + bogusAndPatt.byteLength, false);
+
+  const store = extractPsdPatterns(spliced);
+  const hit = resolvePsdPattern(store, { id: "AFTER-CORRUPT" }); // also tests case-insensitive ID match
+  assert.ok(hit, "fallback scanner should still find Patt after a corrupt preceding global block");
+  assert.equal(hit.data[0], 212);
+  assert.equal(hit.data[1], 216);
+  assert.equal(hit.data[2], 222);
+});
+
+test("corrupt lfx2 descriptor emits a visible warning instead of failing silently", () => {
+  const basePsd = writePsdUint8Array({
+    width: 8,
+    height: 8,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    imageData: solidRgba(8, 8, 255, 255, 255, 255),
+    children: [
+      { name: "BrokenFX", top: 0, left: 0, bottom: 8, right: 8, imageData: solidRgba(8, 8, 10, 10, 10, 255) },
+    ],
+  });
+  // Valid fxVersion=0, invalid descriptor version=99 -> must warn, never crash or stay silent.
+  const badLfx2 = concatBytes([u32be(0), u32be(99), new Uint8Array(8)]);
+  const psd = injectLayerAdditionalBlock(basePsd, 0, "lfx2", badLfx2);
+
+  const decoded = decodePsdImage(psd, readPsd);
+  assert.equal(decoded.source, "layers");
+  assert.ok(decoded.warnings.some((w) => /BrokenFX.*lfx2/i.test(w)));
+});
+
+test("inspectPsdHeader + scanPsdLayerDescriptors read layers stored in global Lr16 block (16-bit PSD layout)", () => {
+  const basePsd = writePsdUint8Array({
+    width: 8,
+    height: 8,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    imageData: solidRgba(8, 8, 255, 255, 255, 255),
+    children: [
+      { name: "Styled16", top: 0, left: 0, bottom: 8, right: 8, imageData: solidRgba(8, 8, 0, 0, 0, 255) },
+    ],
+  });
+  const lfx2Payload = concatBytes([
+    u32be(0),
+    u32be(16),
+    descObj("Lefx", [
+      ["masterFXSwitch", "bool", descBool(true)],
+      ["SoFi", "Objc", descObj("SoFi", [
+        ["enab", "bool", descBool(true)],
+        ["present", "bool", descBool(true)],
+        ["Md  ", "enum", descEnum("BlnM", "Nrml")],
+        ["Opct", "UntF", descUntF("#Prc", 100)],
+        ["Clr ", "Objc", descRgb(180, 190, 200)],
+      ])],
+      ["DrSh", "Objc", descObj("DrSh", [
+        ["enab", "bool", descBool(false)],
+        ["Ckmt", "UntF", descUntF("#Prc", 10)],
+      ])],
+    ]),
+  ]);
+  const styled8 = injectLayerAdditionalBlock(basePsd, 0, "lfx2", lfx2Payload);
+
+  // Move Layer Info payload out of the main section (layerInfoLen = 0) into a global `Lr16` block.
+  const dv = new DataView(styled8.buffer, styled8.byteOffset, styled8.byteLength);
+  let off = 26;
+  off += 4 + dv.getUint32(off, false); // Color Mode Data
+  off += 4 + dv.getUint32(off, false); // Image Resources
+  const lmiStart = off;
+  const lmiLen = dv.getUint32(lmiStart, false);
+  const lmiEnd = lmiStart + 4 + lmiLen;
+  const layerInfoLen = dv.getUint32(lmiStart + 4, false);
+  const layerInfoBytes = styled8.subarray(lmiStart + 8, lmiStart + 8 + layerInfoLen);
+  const pad = layerInfoBytes.byteLength & 1;
+  const lr16Block = concatBytes([
+    asciiBytes("8BIMLr16"),
+    u32be(layerInfoBytes.byteLength),
+    layerInfoBytes,
+    new Uint8Array(pad),
+  ]);
+  // New LMI: empty main Layer Info (0) + empty Global Mask (0) + `Lr16` block
+  const newLmiBody = concatBytes([u32be(0), u32be(0), lr16Block]);
+  const psd16Layout = concatBytes([
+    styled8.subarray(0, lmiStart),
+    u32be(newLmiBody.byteLength),
+    newLmiBody,
+    styled8.subarray(lmiEnd),
+  ]);
+
+  const header = inspectPsdHeader(psd16Layout);
+  assert.ok(header.layerInfoStart > 0 && header.layerInfoEnd > header.layerInfoStart, "inspectPsdHeader locates Lr16 body");
+  assert.equal(Math.abs(header.layerCount), 1);
+
+  const decoded = decodePsdImage(psd16Layout, readPsd);
+  assert.equal(decoded.source, "layers");
+  assert.equal(decoded.data[0], 180);
+  assert.equal(decoded.data[1], 190);
+  assert.equal(decoded.data[2], 200);
+});
+
+test("gradient stop locations divide by 4096 regardless of Intr smoothness", () => {
+  const w = 16;
+  const h = 4;
+  const basePsd = writePsdUint8Array({
+    width: w,
+    height: h,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    imageData: solidRgba(w, h, 255, 255, 255, 255),
+    children: [
+      { name: "GradBox", top: 0, left: 0, bottom: h, right: w, imageData: solidRgba(w, h, 0, 0, 0, 255) },
+    ],
+  });
+  // Horizontal linear gradient (angle 0°) at 50% smoothness (Intr = 2048):
+  // stop 0 (red) at Lctn=0, stop 1 (green) at Lctn=2048 (50%), stop 2 (blue) at Lctn=4096 (100%).
+  const lfx2Payload = concatBytes([
+    u32be(0),
+    u32be(16),
+    descObj("Lefx", [
+      ["masterFXSwitch", "bool", descBool(true)],
+      ["GrFl", "Objc", descObj("GrFl", [
+        ["enab", "bool", descBool(true)],
+        ["present", "bool", descBool(true)],
+        ["Md  ", "enum", descEnum("BlnM", "Nrml")],
+        ["Opct", "UntF", descUntF("#Prc", 100)],
+        ["Type", "enum", descEnum("GrdT", "Lnr ")],
+        ["Angl", "UntF", descUntF("#Ang", 0)],
+        ["Scl ", "UntF", descUntF("#Prc", 100)],
+        ["Algn", "bool", descBool(true)],
+        ["Grad", "Objc", descObj("Grdn", [
+          ["Nm  ", "TEXT", descText("HalfSmooth")],
+          ["GrdF", "enum", descEnum("GrdF", "CstS")],
+          ["Intr", "doub", f64be(2048)],
+          ["Clrs", "VlLs", descList([
+            ["Objc", descObj("Clrt", [["Clr ", "Objc", descRgb(255, 0, 0)], ["Type", "enum", descEnum("Clry", "UsrS")], ["Lctn", "long", i32be(0)], ["Mdpn", "long", i32be(50)]])],
+            ["Objc", descObj("Clrt", [["Clr ", "Objc", descRgb(0, 255, 0)], ["Type", "enum", descEnum("Clry", "UsrS")], ["Lctn", "long", i32be(2048)], ["Mdpn", "long", i32be(50)]])],
+            ["Objc", descObj("Clrt", [["Clr ", "Objc", descRgb(0, 0, 255)], ["Type", "enum", descEnum("Clry", "UsrS")], ["Lctn", "long", i32be(4096)], ["Mdpn", "long", i32be(50)]])],
+          ])],
+          ["Trns", "VlLs", descList([
+            ["Objc", descObj("TrnS", [["Opct", "UntF", descUntF("#Prc", 100)], ["Lctn", "long", i32be(0)], ["Mdpn", "long", i32be(50)]])],
+            ["Objc", descObj("TrnS", [["Opct", "UntF", descUntF("#Prc", 100)], ["Lctn", "long", i32be(4096)], ["Mdpn", "long", i32be(50)]])],
+          ])],
+        ])],
+      ])],
+    ]),
+  ]);
+  const psd = injectLayerAdditionalBlock(basePsd, 0, "lfx2", lfx2Payload);
+  const decoded = decodePsdImage(psd, readPsd);
+  // At x=8 (midpoint), green should dominate (if Lctn had been divided by Intr=2048, x=8 would already be clamped to blue!).
+  const midIdx = (1 * w + 8) * 4;
+  assert.ok(decoded.data[midIdx + 1] > 180 && decoded.data[midIdx + 2] < 80, `midpoint should be green, got rgb(${decoded.data[midIdx]},${decoded.data[midIdx + 1]},${decoded.data[midIdx + 2]})`);
+  // At x=15 (right edge), blue should dominate!
+  const endIdx = (1 * w + 15) * 4;
+  assert.ok(decoded.data[endIdx + 2] > 200 && decoded.data[endIdx + 1] < 80, `right edge should be blue, got rgb(${decoded.data[endIdx]},${decoded.data[endIdx + 1]},${decoded.data[endIdx + 2]})`);
+});

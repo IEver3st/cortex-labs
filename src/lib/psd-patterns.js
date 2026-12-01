@@ -76,6 +76,8 @@ export function inspectPsdHeader(bytes) {
     globalAngle: null,
     globalAltitude: null,
     ppi: 72,
+    layerInfoStart: 0,
+    layerInfoEnd: 0,
     globalAdditionalInfoStart: 0,
     globalAdditionalInfoEnd: 0,
   };
@@ -162,19 +164,66 @@ export function inspectPsdHeader(bytes) {
 
   const layerInfoLen = readSectionSize(view, lmiStart, sizeBytes);
   const layerInfoStart = lmiStart + sizeBytes;
+  const layerInfoEnd = Math.min(lmiEnd, layerInfoStart + layerInfoLen);
   if (layerInfoLen >= 2 && layerInfoStart + 2 <= lmiEnd) {
     const layerCount = view.getInt16(layerInfoStart, false);
     info.layerCount = layerCount;
     info.hasMergedTransparency = layerCount === 0 ? null : layerCount < 0;
+    info.layerInfoStart = layerInfoStart;
+    info.layerInfoEnd = layerInfoEnd;
   }
 
   let extraOff = layerInfoStart + layerInfoLen + (layerInfoLen & 1);
   if (extraOff + 4 <= lmiEnd) {
-    const globalMaskLen = view.getUint32(extraOff, false);
-    extraOff += 4 + globalMaskLen;
-    if (extraOff <= lmiEnd) {
+    const maybeSig = readSig(bytes, extraOff);
+    if (maybeSig === "8BIM" || maybeSig === "8B64") {
+      // Some third-party PSD writers omit the Global Layer Mask Info section.
       info.globalAdditionalInfoStart = extraOff;
       info.globalAdditionalInfoEnd = lmiEnd;
+    } else {
+      const globalMaskLen = view.getUint32(extraOff, false);
+      extraOff += 4 + globalMaskLen;
+      if (extraOff <= lmiEnd) {
+        info.globalAdditionalInfoStart = extraOff;
+        info.globalAdditionalInfoEnd = lmiEnd;
+      }
+    }
+  }
+
+  // 16-bit and 32-bit PSDs store layer records inside global `Lr16` / `Lr32`
+  // (or `Layr`) Additional Layer Info blocks with an empty main Layer Info.
+  if (
+    !info.layerInfoStart &&
+    info.globalAdditionalInfoStart > 0 &&
+    info.globalAdditionalInfoStart < info.globalAdditionalInfoEnd
+  ) {
+    let gOff = info.globalAdditionalInfoStart;
+    const gEnd = info.globalAdditionalInfoEnd;
+    while (gOff + 12 <= gEnd) {
+      while (gOff < gEnd && bytes[gOff] === 0) gOff += 1;
+      if (gOff + 12 > gEnd) break;
+      const aligned = realignToBlockSignature(bytes, gOff, info.globalAdditionalInfoStart, gEnd);
+      if (!aligned) break;
+      gOff = aligned.offset;
+      const sig = aligned.sig;
+      const key = readSig(bytes, gOff + 4);
+      gOff += 8;
+      const is64 = sig === "8B64" || (isPsb && PSB_LARGE_KEYS.has(key));
+      const lenBytes = is64 ? 8 : 4;
+      if (gOff + lenBytes > gEnd) break;
+      const blockLen = readSectionSize(view, gOff, lenBytes);
+      gOff += lenBytes;
+      const blockEnd = gOff + blockLen;
+      if (blockEnd > gEnd || blockEnd < gOff) break;
+      if ((key === "Lr16" || key === "Lr32" || key === "Layr") && blockLen >= 2) {
+        const layerCount = view.getInt16(gOff, false);
+        info.layerCount = layerCount;
+        info.hasMergedTransparency = layerCount === 0 ? null : layerCount < 0;
+        info.layerInfoStart = gOff;
+        info.layerInfoEnd = blockEnd;
+        break;
+      }
+      gOff = blockEnd + (blockLen & 1);
     }
   }
   return info;
@@ -276,7 +325,43 @@ function inflateBounded(compressed, maxOutputBytes) {
 }
 
 function decodeChannelPlane(bytes, dataStart, dataEnd, width, height, depth, compression) {
-  const bytesPerSample = depth === 16 ? 2 : 1;
+  if (depth === 1) {
+    const rowBytes = Math.ceil(width / 8);
+    const expectedBytes = rowBytes * height;
+    if (expectedBytes === 0) return new Uint8Array(0);
+    let raw;
+    if (compression === 0) {
+      if (dataStart + expectedBytes > dataEnd) throw new Error("Truncated raw 1-bit pattern channel");
+      raw = bytes.subarray(dataStart, dataStart + expectedBytes);
+    } else if (compression === 1) {
+      raw = decodePackBitsRle(bytes, dataStart, dataEnd, rowBytes, height, 1);
+    } else if (compression === 2 || compression === 3) {
+      raw = inflateBounded(bytes.subarray(dataStart, dataEnd), expectedBytes);
+      if (compression === 3) {
+        for (let y = 0; y < height; y += 1) {
+          const base = y * rowBytes;
+          for (let x = 1; x < rowBytes; x += 1) {
+            raw[base + x] = (raw[base + x] + raw[base + x - 1]) & 0xff;
+          }
+        }
+      }
+    } else {
+      throw new Error(`Unsupported pattern compression mode: ${compression}`);
+    }
+    const plane8 = new Uint8Array(width * height);
+    for (let y = 0; y < height; y += 1) {
+      const srcRow = y * rowBytes;
+      const dstRow = y * width;
+      for (let x = 0; x < width; x += 1) {
+        const bit = (raw[srcRow + (x >> 3)] >> (7 - (x & 7))) & 1;
+        // Photoshop 1-bit Bitmap: 1 = black ink (0), 0 = white paper (255).
+        plane8[dstRow + x] = bit ? 0 : 255;
+      }
+    }
+    return plane8;
+  }
+
+  const bytesPerSample = depth === 32 ? 4 : depth === 16 ? 2 : 1;
   const expectedBytes = width * height * bytesPerSample;
   if (expectedBytes === 0) return new Uint8Array(0);
 
@@ -301,7 +386,7 @@ function decodeChannelPlane(bytes, dataStart, dataEnd, width, height, depth, com
             raw[base + x] = (raw[base + x] + raw[base + x - 1]) & 0xff;
           }
         }
-      } else {
+      } else if (bytesPerSample === 2) {
         for (let y = 0; y < height; y += 1) {
           const base = y * rowBytes;
           let prev = (raw[base] << 8) | raw[base + 1];
@@ -312,6 +397,21 @@ function decodeChannelPlane(bytes, dataStart, dataEnd, width, height, depth, com
             raw[base + x + 1] = prev & 0xff;
           }
         }
+      } else {
+        // 32-bit float prediction stores byte-planes per scanline, delta-coded.
+        for (let y = 0; y < height; y += 1) {
+          const base = y * rowBytes;
+          for (let x = 1; x < rowBytes; x += 1) {
+            raw[base + x] = (raw[base + x] + raw[base + x - 1]) & 0xff;
+          }
+          const copy = raw.slice(base, base + rowBytes);
+          for (let x = 0; x < width; x += 1) {
+            raw[base + x * 4] = copy[x];
+            raw[base + x * 4 + 1] = copy[width + x];
+            raw[base + x * 4 + 2] = copy[width * 2 + x];
+            raw[base + x * 4 + 3] = copy[width * 3 + x];
+          }
+        }
       }
     }
   } else {
@@ -320,8 +420,18 @@ function decodeChannelPlane(bytes, dataStart, dataEnd, width, height, depth, com
 
   if (bytesPerSample === 1) return raw;
   const plane8 = new Uint8Array(width * height);
+  if (bytesPerSample === 2) {
+    for (let i = 0; i < plane8.length; i += 1) {
+      plane8[i] = raw[i * 2];
+    }
+    return plane8;
+  }
+  const fView = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   for (let i = 0; i < plane8.length; i += 1) {
-    plane8[i] = raw[i * 2];
+    const f = fView.getFloat32(i * 4, false);
+    const clamped = Number.isFinite(f) ? Math.max(0, Math.min(1, f)) : 0;
+    const srgb = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+    plane8[i] = Math.max(0, Math.min(255, Math.round(srgb * 255)));
   }
   return plane8;
 }
@@ -340,6 +450,38 @@ function copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, channelOffs
   }
 }
 
+function copyAlphaPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height) {
+  // If the transparency channel covers only a sub-rect, pixels outside it are transparent.
+  if (ox !== 0 || oy !== 0 || cw < width || ch < height) {
+    for (let i = 3; i < rgba.length; i += 4) rgba[i] = 0;
+  }
+  copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 3);
+}
+
+function labChannelBytesToRgb(lByte, aByte, bByte) {
+  // Photoshop Lab uses CIE D50 white point; convert via Bradford D50 -> sRGB D65.
+  const L = (lByte * 100) / 255;
+  const a = aByte - 128;
+  const b = bByte - 128;
+  const fy = (L + 16) / 116;
+  const fx = a / 500 + fy;
+  const fz = fy - b / 200;
+  const inv = (t) => (t > 0.206893034 ? t * t * t : (t - 16 / 116) / 7.787);
+  const x = 0.96422 * inv(fx);
+  const y = 1.0 * inv(fy);
+  const z = 0.82521 * inv(fz);
+  const toSrgb = (c) => {
+    const clamped = Math.max(0, Math.min(1, c));
+    const v = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+    return Math.max(0, Math.min(255, Math.round(v * 255)));
+  };
+  return [
+    toSrgb(3.1338561 * x - 1.6168667 * y - 0.4906146 * z),
+    toSrgb(-0.9787684 * x + 1.9161415 * y + 0.033454 * z),
+    toSrgb(0.0719453 * x - 0.2289914 * y + 1.4052427 * z),
+  ];
+}
+
 function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
   let off = recordStart;
   if (off + 12 > recordEnd) throw new Error("Truncated pattern header");
@@ -350,7 +492,14 @@ function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
 
   const colorMode = view.getUint32(off, false);
   off += 4;
-  if (colorMode !== 1 && colorMode !== 2 && colorMode !== 3 && colorMode !== 4) {
+  if (
+    colorMode !== 0 &&
+    colorMode !== 1 &&
+    colorMode !== 2 &&
+    colorMode !== 3 &&
+    colorMode !== 4 &&
+    colorMode !== 9
+  ) {
     throw new Error(`Unsupported pattern color mode: ${colorMode}`);
   }
 
@@ -429,7 +578,15 @@ function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
   for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
 
   const cmykPlanes = colorMode === 4 ? [null, null, null, null] : null;
-  let wroteAlpha = false;
+  const labPlanes = colorMode === 9 ? [null, null, null] : null;
+  // Collect transparency/mask candidates and apply the highest-priority alpha
+  // plane once so a second alpha write never clears an earlier inset alpha.
+  let alphaCandidate = null;
+  const recordAlpha = (priority, plane, cw, ch, ox, oy) => {
+    if (!alphaCandidate || priority > alphaCandidate.priority) {
+      alphaCandidate = { priority, plane, cw, ch, ox, oy };
+    }
+  };
   const totalSlots = channelsCount + 2;
 
   for (let slot = 0; slot < totalSlots && off + 4 <= vmalEnd; slot += 1) {
@@ -456,7 +613,10 @@ function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
     const dataStart = off + 23;
     off = arrEnd;
 
-    if ((pixelDepth !== 8 && pixelDepth !== 16) || pixelDepth2 !== pixelDepth) {
+    if (
+      (pixelDepth !== 1 && pixelDepth !== 8 && pixelDepth !== 16 && pixelDepth !== 32) ||
+      pixelDepth2 !== pixelDepth
+    ) {
       throw new Error(`Unsupported pattern channel bit depth: ${pixelDepth}/${pixelDepth2}`);
     }
 
@@ -474,26 +634,24 @@ function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
     if (colorMode === 3) {
       if (slot < 3) {
         copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, slot);
-      } else if (
-        slot === channelsCount + 1 ||
-        (slot === 3 && channelsCount === 4) ||
-        (slot === channelsCount && !wroteAlpha)
-      ) {
-        copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 3);
-        wroteAlpha = true;
+      } else if (slot === channelsCount + 1) {
+        recordAlpha(3, plane, cw, ch, ox, oy);
+      } else if (slot === 3 && channelsCount === 4) {
+        recordAlpha(2, plane, cw, ch, ox, oy);
+      } else if (slot === channelsCount) {
+        recordAlpha(1, plane, cw, ch, ox, oy);
       }
-    } else if (colorMode === 1) {
+    } else if (colorMode === 0 || colorMode === 1) {
       if (slot === 0) {
         copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 0);
         copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 1);
         copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 2);
-      } else if (
-        slot === channelsCount + 1 ||
-        (slot === 1 && channelsCount === 2) ||
-        (slot === channelsCount && !wroteAlpha)
-      ) {
-        copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 3);
-        wroteAlpha = true;
+      } else if (slot === channelsCount + 1) {
+        recordAlpha(3, plane, cw, ch, ox, oy);
+      } else if (slot === 1 && channelsCount === 2) {
+        recordAlpha(2, plane, cw, ch, ox, oy);
+      } else if (slot === channelsCount) {
+        recordAlpha(1, plane, cw, ch, ox, oy);
       }
     } else if (colorMode === 2) {
       if (slot === 0 && palette) {
@@ -513,13 +671,12 @@ function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
             if (idx === transparentIndex) rgba[dst + 3] = 0;
           }
         }
-      } else if (
-        slot === channelsCount + 1 ||
-        (slot === 1 && channelsCount === 2) ||
-        (slot === channelsCount && !wroteAlpha)
-      ) {
-        copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 3);
-        wroteAlpha = true;
+      } else if (slot === channelsCount + 1) {
+        recordAlpha(3, plane, cw, ch, ox, oy);
+      } else if (slot === 1 && channelsCount === 2) {
+        recordAlpha(2, plane, cw, ch, ox, oy);
+      } else if (slot === channelsCount) {
+        recordAlpha(1, plane, cw, ch, ox, oy);
       }
     } else if (colorMode === 4) {
       if (slot < 4) {
@@ -537,15 +694,50 @@ function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
           }
         }
         cmykPlanes[slot] = full;
-      } else if (
-        slot === channelsCount + 1 ||
-        (slot === 4 && channelsCount === 5) ||
-        (slot === channelsCount && !wroteAlpha)
-      ) {
-        copyPlaneToRgba(plane, cw, ch, ox, oy, rgba, width, height, 3);
-        wroteAlpha = true;
+      } else if (slot === channelsCount + 1) {
+        recordAlpha(3, plane, cw, ch, ox, oy);
+      } else if (slot === 4 && channelsCount === 5) {
+        recordAlpha(2, plane, cw, ch, ox, oy);
+      } else if (slot === channelsCount) {
+        recordAlpha(1, plane, cw, ch, ox, oy);
+      }
+    } else if (colorMode === 9) {
+      if (slot < 3) {
+        const full = new Uint8Array(width * height);
+        full.fill(slot === 0 ? 0 : 128);
+        const x0 = Math.max(0, -ox);
+        const y0 = Math.max(0, -oy);
+        const x1 = Math.min(cw, width - ox);
+        const y1 = Math.min(ch, height - oy);
+        for (let y = y0; y < y1; y += 1) {
+          const dstRow = (oy + y) * width + ox;
+          const srcRow = y * cw;
+          for (let x = x0; x < x1; x += 1) {
+            full[dstRow + x] = plane[srcRow + x];
+          }
+        }
+        labPlanes[slot] = full;
+      } else if (slot === channelsCount + 1) {
+        recordAlpha(3, plane, cw, ch, ox, oy);
+      } else if (slot === 3 && channelsCount === 4) {
+        recordAlpha(2, plane, cw, ch, ox, oy);
+      } else if (slot === channelsCount) {
+        recordAlpha(1, plane, cw, ch, ox, oy);
       }
     }
+  }
+
+  if (alphaCandidate) {
+    copyAlphaPlaneToRgba(
+      alphaCandidate.plane,
+      alphaCandidate.cw,
+      alphaCandidate.ch,
+      alphaCandidate.ox,
+      alphaCandidate.oy,
+      rgba,
+      width,
+      height,
+    );
   }
 
   if (cmykPlanes) {
@@ -564,9 +756,57 @@ function parseSinglePatternRecord(bytes, view, recordStart, recordEnd, budget) {
       rgba[dst + 1] = ((m * k) / 255) | 0;
       rgba[dst + 2] = ((y * k) / 255) | 0;
     }
+  } else if (labPlanes) {
+    const lP = labPlanes[0];
+    const aP = labPlanes[1];
+    const bP = labPlanes[2];
+    const count = width * height;
+    for (let i = 0; i < count; i += 1) {
+      const [r, g, b] = labChannelBytesToRgb(lP ? lP[i] : 0, aP ? aP[i] : 128, bP ? bP[i] : 128);
+      const dst = i * 4;
+      rgba[dst] = r;
+      rgba[dst + 1] = g;
+      rgba[dst + 2] = b;
+    }
   }
 
   return { id, name, width, height, data: rgba };
+}
+
+const SIGNATURE_REALIGN_OFFSETS = [0, 1, -1, 2, -2, 3, -3, 4, -4];
+
+function realignToBlockSignature(bytes, off, minOff, end) {
+  for (const delta of SIGNATURE_REALIGN_OFFSETS) {
+    const candidate = off + delta;
+    if (candidate < minOff || candidate + 12 > end) continue;
+    const sig = readSig(bytes, candidate);
+    if (sig === "8BIM" || sig === "8B64") return { offset: candidate, sig };
+  }
+  return null;
+}
+
+function parsePatternBlockBody(bytes, view, blockStart, blockEnd, key, { list, byId, byName, warnings, budget }) {
+  let pOff = blockStart;
+  while (pOff + 4 <= blockEnd) {
+    const recLen = view.getUint32(pOff, false);
+    pOff += 4;
+    if (recLen === 0) break;
+    const recEnd = pOff + recLen;
+    if (recEnd > blockEnd) {
+      warnings.push(`Truncated pattern record in ${key}`);
+      break;
+    }
+    try {
+      const pattern = parseSinglePatternRecord(bytes, view, pOff, recEnd, budget);
+      list.push(pattern);
+      if (pattern.id) byId.set(pattern.id, pattern);
+      if (pattern.name && !byName.has(pattern.name)) byName.set(pattern.name, pattern);
+    } catch (err) {
+      warnings.push(`Skipped unreadable pattern in ${key}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const paddedLen = (recLen + 3) & ~3;
+    pOff += paddedLen;
+  }
 }
 
 /**
@@ -590,53 +830,76 @@ export function extractPsdPatterns(bytes, precomputedHeader = null) {
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const budget = { usedPixels: 0 };
+  const visitedPatternBlocks = new Set();
+  const ctx = { list, byId, byName, warnings, budget };
   let off = start;
+  let walkCompletedCleanly = true;
 
   while (off + 12 <= end) {
     while (off < end && bytes[off] === 0) off += 1;
     if (off + 12 > end) break;
 
-    const sig = readSig(bytes, off);
-    if (sig !== "8BIM" && sig !== "8B64") break;
+    const aligned = realignToBlockSignature(bytes, off, start, end);
+    if (!aligned) {
+      walkCompletedCleanly = false;
+      break;
+    }
+    off = aligned.offset;
+    const sig = aligned.sig;
     const key = readSig(bytes, off + 4);
+    const blockHeaderOff = off;
     off += 8;
 
     const is64 = sig === "8B64" || (header.isPsb && PSB_LARGE_KEYS.has(key));
     const lenBytes = is64 ? 8 : 4;
-    if (off + lenBytes > end) break;
+    if (off + lenBytes > end) {
+      walkCompletedCleanly = false;
+      break;
+    }
     const blockLen = readSectionSize(view, off, lenBytes);
     off += lenBytes;
     const blockEnd = off + blockLen;
     if (blockEnd > end || blockEnd < off) {
       warnings.push(`Malformed ${key} block length in PSD`);
+      walkCompletedCleanly = false;
       break;
     }
 
     if (key === "Patt" || key === "Pat2" || key === "Pat3") {
-      let pOff = off;
-      while (pOff + 4 <= blockEnd) {
-        const recLen = view.getUint32(pOff, false);
-        pOff += 4;
-        if (recLen === 0) break;
-        const recEnd = pOff + recLen;
-        if (recEnd > blockEnd) {
-          warnings.push(`Truncated pattern record in ${key}`);
-          break;
-        }
-        try {
-          const pattern = parseSinglePatternRecord(bytes, view, pOff, recEnd, budget);
-          list.push(pattern);
-          if (pattern.id) byId.set(pattern.id, pattern);
-          if (pattern.name && !byName.has(pattern.name)) byName.set(pattern.name, pattern);
-        } catch (err) {
-          warnings.push(`Skipped unreadable pattern in ${key}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        const paddedLen = (recLen + 3) & ~3;
-        pOff += paddedLen;
-      }
+      visitedPatternBlocks.add(blockHeaderOff);
+      parsePatternBlockBody(bytes, view, off, blockEnd, key, ctx);
     }
 
     off = blockEnd + (blockLen & 1);
+  }
+
+  // Fallback signature scan when a preceding unknown global block used non-standard
+  // padding or a corrupt length, so embedded Patt/Pat2/Pat3 blocks are never skipped.
+  if (!walkCompletedCleanly && off < end) {
+    for (let pos = start; pos + 16 <= end; pos += 1) {
+      // Fast check for '8' (0x38) and 'B' (0x42) before building strings.
+      if (bytes[pos] !== 0x38 || bytes[pos + 1] !== 0x42) continue;
+      if (visitedPatternBlocks.has(pos)) continue;
+      const sig = readSig(bytes, pos);
+      if (sig !== "8BIM" && sig !== "8B64") continue;
+      const key = readSig(bytes, pos + 4);
+      if (key !== "Patt" && key !== "Pat2" && key !== "Pat3") continue;
+      const is64 = sig === "8B64";
+      const lenBytes = is64 ? 8 : 4;
+      const lenOff = pos + 8;
+      if (lenOff + lenBytes > end) continue;
+      const blockLen = readSectionSize(view, lenOff, lenBytes);
+      const bodyStart = lenOff + lenBytes;
+      const bodyEnd = bodyStart + blockLen;
+      if (blockLen < 20 || bodyEnd > end || bodyEnd < bodyStart) continue;
+      // Validate first pattern record header (`recLen` + `version === 1`) before parsing.
+      const firstRecLen = view.getUint32(bodyStart, false);
+      if (firstRecLen < 20 || bodyStart + 4 + firstRecLen > bodyEnd) continue;
+      if (view.getUint32(bodyStart + 4, false) !== 1) continue;
+      visitedPatternBlocks.add(pos);
+      parsePatternBlockBody(bytes, view, bodyStart, bodyEnd, key, ctx);
+      pos = bodyEnd - 1;
+    }
   }
 
   return { byId, byName, list, warnings };
@@ -654,11 +917,24 @@ export function resolvePsdPattern(patternStore, ref) {
       const hit = patternStore.byId?.get(trimmed);
       if (hit) return hit;
     }
+    const lowerId = trimmed.toLowerCase();
+    if (lowerId && patternStore.byId) {
+      for (const [k, v] of patternStore.byId.entries()) {
+        if (k.trim().toLowerCase() === lowerId) return v;
+      }
+    }
   }
   const rawName = typeof ref.name === "string" ? ref.name.replace(/\0+$/g, "") : "";
   if (rawName) {
-    const byName = patternStore.byName?.get(rawName) || patternStore.byName?.get(rawName.trim());
+    const trimmedName = rawName.trim();
+    const byName = patternStore.byName?.get(rawName) || patternStore.byName?.get(trimmedName);
     if (byName) return byName;
+    const lowerName = trimmedName.toLowerCase();
+    if (lowerName && patternStore.byName) {
+      for (const [k, v] of patternStore.byName.entries()) {
+        if (k.trim().toLowerCase() === lowerName) return v;
+      }
+    }
   }
   return null;
 }

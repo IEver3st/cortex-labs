@@ -53,7 +53,9 @@ const BRIDGE_CLOSING: &str = "Cortex Studio is closing; the CodeWalker bridge wa
 /// v20: `.clmesh` v4 carries vertex colour 0, which v19 entries lack.
 /// v21: bridge resolves vehicle meta outside `data/`, recursive `stream/**`
 /// dictionaries, game parent chains without local meta, and embedded/hash textures.
-const PARSE_YFT_CACHE_REVISION: &[u8] = b"parse_yft_v21";
+/// v22: sibling and resource `+hi.ytd` / `_hi.ytd` dictionaries outrank base `.ytd`,
+/// and batch-exported textures register name hashes for hash-only lookups.
+const PARSE_YFT_CACHE_REVISION: &[u8] = b"parse_yft_v22";
 /// Bridge warnings kept per parse; the rest are summarised in one line.
 const MAX_PARSE_WARNINGS: usize = 100;
 
