@@ -1787,6 +1787,19 @@
   color: var(--cx-invert-fg);
 }
 
+.lv-color.is-disabled {
+  opacity: 0.5;
+}
+
+.lv-color.is-disabled .lv-chip {
+  cursor: not-allowed;
+}
+
+.lv-color.is-disabled .lv-color-reset {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .lv-chip {
   position: relative;
   width: 28px;

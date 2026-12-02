@@ -4,6 +4,18 @@ All notable changes to Cortex Studio are documented here.
 
 ---
 
+## [6.5.6] - 2026-12-02
+
+Upgrades Livery Canvas with template-free backdrops and sheet-only reference guides, crisp UV part outlines, one-click solid part colouring, and independent width/height, skew, vertical flip, and asymmetry controls.
+
+### Added
+
+- **Livery Canvas backdrop modes, sheet-only template guide, and crisp UV part outlines:** Added a **Backdrop** selector (**Livery**, **Clear**, and **Colour**) to Livery Canvas so artists can build a livery from scratch over the vehicle's paint or a solid base without baking a reference template onto the 3D vehicle, exports, or written `.ytd` liveries. When **Backdrop** is **Clear** or **Colour**, any loaded template or image in the Livery step stays visible strictly on the 2D sheet as an adjustable **Guide** (with a sheet-bar toggle and opacity slider) and never enters the model preview or outputs. **Parts** now also draws crisp 1px screen-space UV island outlines at every zoom level.
+- **Livery Canvas part colouring (`Fill part`):** Added a dedicated **Fill part** bucket tool that floods any clicked vehicle or sheet UV part with a solid colour (with seam bleed automatically clipped against neighbouring parts so close panels don't bleed into one another). Fill stays armed for painting multiple panels in a row, recolours an existing unlinked fill in place, supports opacity, Normal/Multiply blending, **Other side** mirroring, sheet click-selection, and decal sets.
+- **Livery Canvas non-uniform scaling, skew, vertical flip, and clearer asymmetry controls:** Added independent **Width** and **Height** sliders with a **Lock aspect** toggle, 4 corner + 4 unlocked edge resize handles on the 2D sheet (Shift toggles proportion lock, Ctrl resizes from centre), a **Skew** slider (−60° to 60°), horizontal and vertical **Flip**, unlocked non-uniform text stretching, and an **Unlink other side** action on originals alongside explicit disabled look controls on linked twins so edits never silently overwrite across sides. Canvas `.json` files and decal kits bump to schema v2 only when v2 features are used (keeping v1 backward compatibility otherwise).
+
+---
+
 ## [6.5.5] - 2026-12-01
 
 Fixes high-resolution `+hi.ytd` liveries being overridden by base `.ytd` files on base `.yft` vehicles, rescues Photoshop Layer Styles that `ag-psd` silently dropped on real-world PSDs, and fixes 300 PPI strokes and patterns being over-scaled 4.17×.

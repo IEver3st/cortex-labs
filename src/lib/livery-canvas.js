@@ -1,12 +1,15 @@
 import { defaultLiveryPattern, fileNameOf, liverySlots, parseLiveryPattern, planLiveryWrite } from "./livery-set.js";
 import { normalizeShapeParams, PATTERN_KINDS, SHAPE_DEFAULTS, SHAPE_KINDS } from "./livery-canvas-shapes.js";
+import { clampSkew } from "./livery-canvas-transform.js";
 import { resolveManifestAssetPath, selectNativeMaterialBindings } from "./native-material-plan.js";
 
 export const CANVAS_SCHEMA = "cortex.liveryCanvas";
-export const CANVAS_VERSION = 1;
+export const CANVAS_VERSION = 2;
 export const KIT_SCHEMA = "cortex.liveryDecalKit";
-export const KIT_VERSION = 1;
-export const CANVAS_KINDS = ["image", "text", "shape"];
+export const KIT_VERSION = 2;
+export const CANVAS_KINDS = ["image", "text", "shape", "fill"];
+export const CANVAS_BACKDROP_MODES = ["livery", "clear", "color"];
+export const DEFAULT_BACKDROP = Object.freeze({ mode: "livery", color: "#ffffff" });
 export const CANVAS_BLENDS = ["normal", "multiply"];
 export const CANVAS_IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "svg"];
 export const CANVAS_FONT_EXTENSIONS = ["ttf", "otf", "woff", "woff2"];
@@ -119,6 +122,9 @@ function normalizeSource(kind, raw) {
       ...(pattern ? { color2: source.color2 === null ? null : normalizeHex(source.color2, "#111111") } : {}),
     };
   }
+  if (kind === "fill") {
+    return { color: normalizeHex(source.color, "#ffffff") };
+  }
   return null;
 }
 
@@ -146,6 +152,14 @@ function normalizeAnchor(raw) {
   };
 }
 
+export function normalizeBackdrop(raw) {
+  const source = isObject(raw) ? raw : {};
+  return {
+    mode: CANVAS_BACKDROP_MODES.includes(source.mode) ? source.mode : "livery",
+    color: normalizeHex(source.color, "#ffffff"),
+  };
+}
+
 function normalizeTransform(raw) {
   const source = isObject(raw) ? raw : {};
   return {
@@ -155,6 +169,9 @@ function normalizeTransform(raw) {
     height: clamp(source.height, 1e-4, 4, 0.1),
     rotation: wrapAngle(source.rotation),
     flipX: source.flipX === true,
+    flipY: source.flipY === true,
+    skew: clampSkew(source.skew),
+    lockAspect: source.lockAspect !== false,
   };
 }
 
@@ -162,20 +179,22 @@ export function normalizeCanvasItem(raw, fallbackId) {
   if (!isObject(raw) || !CANVAS_KINDS.includes(raw.kind)) return null;
   const source = normalizeSource(raw.kind, raw.source);
   if (!source) return null;
+  const island = normalizeIsland(raw.island);
+  if (raw.kind === "fill" && !island) return null;
   const symmetry = isObject(raw.symmetry) && ID_PATTERN.test(String(raw.symmetry.of || ""))
-    ? { of: raw.symmetry.of, mode: raw.symmetry.mode === "mirrored" ? "mirrored" : "readable" }
+    ? { of: raw.symmetry.of, mode: raw.kind !== "fill" && raw.symmetry.mode === "mirrored" ? "mirrored" : "readable" }
     : null;
   return {
     id: typeof raw.id === "string" && ID_PATTERN.test(raw.id) ? raw.id : fallbackId,
     kind: raw.kind,
     name: cleanString(raw.name, 80),
     source,
-    island: normalizeIsland(raw.island),
+    island,
     anchor: normalizeAnchor(raw.anchor),
     uvTransform: normalizeTransform(raw.uvTransform),
     opacity: clamp(raw.opacity, 0, 1, 1),
     blend: CANVAS_BLENDS.includes(raw.blend) ? raw.blend : "normal",
-    clip: raw.clip !== false,
+    clip: raw.kind === "fill" ? true : raw.clip !== false,
     locked: raw.locked === true,
     hidden: raw.hidden === true,
     symmetry,
@@ -192,8 +211,16 @@ function normalizeWritten(value) {
   return [...new Set((Array.isArray(value) ? value : []).filter((number) => Number.isInteger(number) && number >= 0 && number <= 999))].sort((a, b) => a - b);
 }
 
-export function createCanvasDoc({ sheet = null, model = "", written = [] } = {}) {
-  return { schema: CANVAS_SCHEMA, version: CANVAS_VERSION, model: cleanString(model, MAX_PATH), sheet: normalizeSheet(sheet), items: [], written: normalizeWritten(written) };
+export function createCanvasDoc({ sheet = null, model = "", written = [], backdrop = null } = {}) {
+  return {
+    schema: CANVAS_SCHEMA,
+    version: CANVAS_VERSION,
+    model: cleanString(model, MAX_PATH),
+    sheet: normalizeSheet(sheet),
+    backdrop: normalizeBackdrop(backdrop),
+    items: [],
+    written: normalizeWritten(written),
+  };
 }
 
 export function parseCanvasDoc(value) {
@@ -213,7 +240,7 @@ export function parseCanvasDoc(value) {
 }
 
 export function normalizeCanvasDoc(data) {
-  const doc = createCanvasDoc({ sheet: data?.sheet, model: data?.model, written: data?.written });
+  const doc = createCanvasDoc({ sheet: data?.sheet, model: data?.model, written: data?.written, backdrop: data?.backdrop });
   const dropped = [];
   const ids = new Set();
   const rawItems = Array.isArray(data?.items) ? data.items : [];
@@ -238,24 +265,68 @@ export function normalizeCanvasDoc(data) {
   return { doc, dropped };
 }
 
+function usesV2Transform(t) {
+  return Boolean(t?.flipY) || Math.abs(t?.skew || 0) > 1e-6 || t?.lockAspect === false;
+}
+
+export function requiredCanvasVersion(doc) {
+  const backdrop = normalizeBackdrop(doc?.backdrop);
+  if (backdrop.mode !== "livery") return 2;
+  for (const item of doc?.items || []) {
+    if (item.kind === "fill" || usesV2Transform(item.uvTransform)) return 2;
+  }
+  return 1;
+}
+
 export function serializeCanvasDoc(doc) {
-  return `${JSON.stringify({ schema: CANVAS_SCHEMA, version: CANVAS_VERSION, model: doc.model || "", sheet: doc.sheet, items: doc.items, written: normalizeWritten(doc.written) }, null, 2)}\n`;
+  const version = requiredCanvasVersion(doc);
+  const items = version === 1
+    ? (doc.items || []).map((item) => ({
+      ...item,
+      uvTransform: {
+        u: item.uvTransform.u,
+        v: item.uvTransform.v,
+        width: item.uvTransform.width,
+        height: item.uvTransform.height,
+        rotation: item.uvTransform.rotation,
+        flipX: item.uvTransform.flipX,
+      },
+    }))
+    : doc.items || [];
+  const payload = {
+    schema: CANVAS_SCHEMA,
+    version,
+    model: doc.model || "",
+    sheet: doc.sheet,
+    ...(version >= 2 ? { backdrop: normalizeBackdrop(doc.backdrop) } : {}),
+    items,
+    written: normalizeWritten(doc.written),
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
 export function itemLabel(item) {
   if (item.name) return item.name;
   if (item.kind === "image") return fileNameOf(item.source.path) || "Image";
   if (item.kind === "text") return item.source.text.trim() || "Text";
+  if (item.kind === "fill") return "Part fill";
   const shape = item.source.shape;
   return shape.charAt(0).toUpperCase() + shape.slice(1);
 }
 
-export function addCanvasItem(doc, item) {
+export function addCanvasItem(doc, item, { index } = {}) {
   if (doc.items.length >= MAX_CANVAS_ITEMS) throw new Error(`A canvas holds up to ${MAX_CANVAS_ITEMS} items.`);
   const normalized = normalizeCanvasItem(item, item?.id);
   if (!normalized || !normalized.id) throw new Error("That item could not be added.");
   if (doc.items.some((entry) => entry.id === normalized.id)) throw new Error("That item is already on the canvas.");
-  return { ...doc, items: [...doc.items, normalized] };
+  const items = [...doc.items];
+  if (Number.isInteger(index)) {
+    const at = Math.min(items.length, Math.max(0, index));
+    items.splice(at, 0, normalized);
+  } else {
+    items.push(normalized);
+  }
+  return { ...doc, items };
 }
 
 export function updateCanvasItem(doc, id, patch) {
@@ -276,9 +347,26 @@ export function updateCanvasItem(doc, id, patch) {
 function syncCounterparts(items, id) {
   const source = items.find((item) => item.id === id);
   if (!source) return items;
-  return items.map((item) => (item.symmetry?.of === id && item.kind === source.kind
-    ? { ...item, source: source.source, opacity: source.opacity, blend: source.blend, clip: source.clip, hidden: source.hidden }
-    : item));
+  return items.map((item) => {
+    if (item.symmetry?.of !== id || item.kind !== source.kind) return item;
+    const uvTransform = item.kind === "fill"
+      ? item.uvTransform
+      : {
+        ...item.uvTransform,
+        skew: source.uvTransform.skew,
+        flipY: source.uvTransform.flipY,
+        lockAspect: source.uvTransform.lockAspect,
+      };
+    return {
+      ...item,
+      source: source.source,
+      opacity: source.opacity,
+      blend: source.blend,
+      clip: source.clip,
+      hidden: source.hidden,
+      uvTransform,
+    };
+  });
 }
 
 export function removeCanvasItems(doc, ids) {
@@ -379,9 +467,10 @@ export function replaceOnlyProblem(plan) {
   return "Canvas only replaces an existing livery; it never adds or removes one.";
 }
 
-export function planCanvasSlotWrite({ modelPath = "", dictionaries = [], signPrefix = null, number = null, sheet = null, base = null } = {}) {
+export function planCanvasSlotWrite({ modelPath = "", dictionaries = [], signPrefix = null, number = null, sheet = null, base = null, backdrop = null } = {}) {
   const items = Number.isInteger(number) ? [{ id: CANVAS_WRITE_ITEM_ID, path: "Canvas", number }] : [];
-  if (!base?.owned) return { blocked: base?.reason || "Choose a base texture of your own first.", plan: null, items };
+  const backdropMode = normalizeBackdrop(backdrop).mode;
+  if (backdropMode === "livery" && !base?.owned) return { blocked: base?.reason || "Choose a base texture of your own first.", plan: null, items };
   if (!sheet?.width || !sheet?.height) return { blocked: "The canvas has no size yet.", plan: null, items };
   const { pattern, slots } = canvasLiverySlots({ dictionaries, signPrefix, modelPath });
   if (!items.length) return { blocked: "Choose the livery to replace.", plan: null, items };
@@ -422,21 +511,35 @@ export function itemMeters(item) {
   };
 }
 
+export function requiredKitVersion(items) {
+  for (const item of items || []) {
+    if (item.kind === "fill" || Boolean(item.flipY) || Math.abs(item.skew || 0) > 1e-6 || item.lockAspect === false) return 2;
+  }
+  return 1;
+}
+
 export function buildDecalKit(doc, ids, name = "") {
   const wanted = new Set(ids);
-  const items = doc.items.filter((item) => wanted.has(item.id) && !item.symmetry).map((item) => ({
+  const rawItems = doc.items.filter((item) => wanted.has(item.id) && !item.symmetry).map((item) => ({
     kind: item.kind,
     name: itemLabel(item),
     source: item.source,
     opacity: item.opacity,
     blend: item.blend,
-    clip: item.clip,
-    flipX: item.uvTransform.flipX,
-    size: itemMeters(item),
-    aspect: item.uvTransform.height > 0 ? (item.uvTransform.width * doc.sheet.width) / (item.uvTransform.height * doc.sheet.height) : 1,
+    clip: item.kind === "fill" ? true : item.clip,
+    flipX: item.kind === "fill" ? false : item.uvTransform.flipX,
+    flipY: item.kind === "fill" ? false : item.uvTransform.flipY === true,
+    skew: item.kind === "fill" ? 0 : clampSkew(item.uvTransform.skew),
+    lockAspect: item.kind === "fill" ? true : item.uvTransform.lockAspect !== false,
+    size: item.kind === "fill" ? null : itemMeters(item),
+    aspect: item.kind === "fill" ? 1 : (item.uvTransform.height > 0 ? (item.uvTransform.width * doc.sheet.width) / (item.uvTransform.height * doc.sheet.height) : 1),
   }));
-  if (!items.length) throw new Error("Choose the items to keep in the decal set.");
-  return { schema: KIT_SCHEMA, version: KIT_VERSION, name: cleanString(name, 80) || "Decal set", items };
+  if (!rawItems.length) throw new Error("Choose the items to keep in the decal set.");
+  const version = requiredKitVersion(rawItems);
+  const items = version === 1
+    ? rawItems.map(({ flipY, skew, lockAspect, ...rest }) => rest)
+    : rawItems;
+  return { schema: KIT_SCHEMA, version, name: cleanString(name, 80) || "Decal set", items };
 }
 
 export function parseDecalKit(value) {
@@ -456,7 +559,7 @@ export function parseDecalKit(value) {
     if (!isObject(raw) || !CANVAS_KINDS.includes(raw.kind)) continue;
     const source = normalizeSource(raw.kind, raw.source);
     if (!source) continue;
-    const size = isObject(raw.size) && finite(raw.size.width) && finite(raw.size.height) && raw.size.width > 0 && raw.size.height > 0
+    const size = raw.kind !== "fill" && isObject(raw.size) && finite(raw.size.width) && finite(raw.size.height) && raw.size.width > 0 && raw.size.height > 0
       ? { width: Math.min(raw.size.width, 20), height: Math.min(raw.size.height, 20) }
       : null;
     items.push({
@@ -465,10 +568,13 @@ export function parseDecalKit(value) {
       source,
       opacity: clamp(raw.opacity, 0, 1, 1),
       blend: CANVAS_BLENDS.includes(raw.blend) ? raw.blend : "normal",
-      clip: raw.clip !== false,
-      flipX: raw.flipX === true,
+      clip: raw.kind === "fill" ? true : raw.clip !== false,
+      flipX: raw.kind === "fill" ? false : raw.flipX === true,
+      flipY: raw.kind === "fill" ? false : raw.flipY === true,
+      skew: raw.kind === "fill" ? 0 : clampSkew(raw.skew),
+      lockAspect: raw.kind === "fill" ? true : raw.lockAspect !== false,
       size,
-      aspect: clamp(raw.aspect, 0.02, 50, 1),
+      aspect: raw.kind === "fill" ? 1 : clamp(raw.aspect, 0.02, 50, 1),
     });
   }
   if (!items.length) throw new Error("The decal set holds no items Cortex can use.");
@@ -512,6 +618,61 @@ export function canvasLiveryBinding(nativeMaterial) {
   const overlay = bindings.find((binding) => OVERLAY_PARAM.test(binding?.paramName || ""));
   if (overlay) return { kind: "overlay", role: "overlay", uvSet: uvSetOf(overlay), textureName: overlay.textureName || "" };
   return null;
+}
+
+export function canvasModelBlockReason(items, modelStatus, { modelReady = true, hasIsland = null } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const hasFills = list.some((item) => item.kind === "fill");
+  const hasClipped = list.some((item) => item.island && item.clip);
+  if (hasFills && (modelStatus === "loading" || modelStatus === "idle")) {
+    return "Wait for Cortex to finish finding the livery's parts.";
+  }
+  if (hasClipped && (modelStatus === "loading" || (modelStatus === "idle" && !modelReady))) {
+    return "Wait for Cortex to finish finding the livery's parts.";
+  }
+  if (hasFills) {
+    if (modelStatus !== "ready") {
+      return "This canvas has part fills, but Cortex couldn't read this vehicle's livery parts, so those fills can't be exported.";
+    }
+    if (typeof hasIsland === "function" && list.some((item) => item.kind === "fill" && (!item.island || !hasIsland(item.island.mesh, item.island.index)))) {
+      return "A part fill on this canvas belongs to another vehicle's parts and can't be drawn here. Remove or replace it before exporting.";
+    }
+  }
+  return "";
+}
+
+/**
+ * Decides what clicking a livery part with the armed Fill bucket should do:
+ * recolour an existing fill (routing linked copies through their original so
+ * the link stays intact and no duplicate stacks on top), refuse when the
+ * target fill or its linked original is locked, or insert a new fill at the
+ * top of the bottom fill stack (below decals, text, and shapes).
+ */
+export function resolveFillTarget(items, candidateIslands) {
+  const list = Array.isArray(items) ? items : [];
+  const keys = new Set((candidateIslands || [])
+    .filter((entry) => entry && entry.mesh && Number.isInteger(entry.index))
+    .map((entry) => `${entry.mesh}#${entry.index}`));
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const entry = list[i];
+    if (entry.kind !== "fill" || !entry.island) continue;
+    if (!keys.has(`${entry.island.mesh}#${entry.island.index}`)) continue;
+    if (entry.locked) {
+      return { action: "refuse", reason: "Unlock the fill on this part to recolour it." };
+    }
+    if (entry.symmetry?.of) {
+      const original = list.find((candidate) => candidate.id === entry.symmetry.of);
+      if (original) {
+        if (original.locked) {
+          return { action: "refuse", reason: "Unlock the original fill (or unlink this side) to recolour it." };
+        }
+        return { action: "recolor", id: original.id, selectId: entry.id };
+      }
+    }
+    return { action: "recolor", id: entry.id, selectId: entry.id };
+  }
+  const firstNonFill = list.findIndex((entry) => entry.kind !== "fill");
+  return { action: "insert", index: firstNonFill === -1 ? list.length : firstNonFill };
 }
 
 export function defaultShapeSource(shape) {

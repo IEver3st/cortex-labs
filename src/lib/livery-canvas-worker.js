@@ -1,17 +1,20 @@
 import { initializeCanvas, writePsdUint8Array } from "ag-psd";
 import { decodeImageFile } from "./livery-decode.js";
-import { canvasFontFamily, canvasFontKey } from "./livery-canvas.js";
+import { canvasFontFamily, canvasFontKey, normalizeBackdrop } from "./livery-canvas.js";
 import {
   buildCanvasIslands,
+  buildFillMaskBuffer,
   findCounterpart,
+  islandBoundarySegments,
   islandFrame,
-  islandAtSheetPoint,
+  islandsAtSheetPoint,
   islandSheetBounds,
   islandSheetTriangles,
   markTwinIslands,
 } from "./livery-canvas-geometry.js";
+import { itemBox, itemMatrix } from "./livery-canvas-transform.js";
 import { patternSecondaryPolygons, shapePolygons } from "./livery-canvas-shapes.js";
-import { dilateMaskEuclidean, rasterizeCoverageMask } from "./template-overlay.js";
+import { dilateMaskEuclidean, hexToRgb, rasterizeCoverageMask } from "./template-overlay.js";
 
 initializeCanvas(
   (width, height) => new OffscreenCanvas(width, height),
@@ -53,9 +56,26 @@ function buildModel(modelKey, meshes) {
     meshes: built.map(({ model }) => ({
       key: model.key,
       faceToIsland: model.faceToIsland.slice(),
-      islands: model.islands.map(({ triangles, ...island }) => island),
+      islands: model.islands.map(({ triangles, ...island }) => ({
+        ...island,
+        edges: islandBoundarySegments(model, island.index),
+      })),
     })),
   };
+}
+
+function maskCanvasFromBuffer(binary, width, height) {
+  const image = new ImageData(width, height);
+  for (let i = 0, p = 3; i < binary.length; i += 1, p += 4) image.data[p] = binary[i] ? 255 : 0;
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext("2d").putImageData(image, 0, 0);
+  return canvas;
+}
+
+function cacheMask(cacheKey, mask) {
+  if (masks.size >= MAX_MASKS) masks.delete(masks.keys().next().value);
+  masks.set(cacheKey, mask);
+  return mask;
 }
 
 function islandMask(modelKey, meshKey, islandIndex, width, height) {
@@ -69,14 +89,26 @@ function islandMask(modelKey, meshKey, islandIndex, width, height) {
   const triangles = islandSheetTriangles(entry.model, islandIndex, width, height, bounds.x, bounds.y);
   const coverage = rasterizeCoverageMask(triangles, bounds.width, bounds.height);
   const dilated = dilateMaskEuclidean(coverage, bounds.width, bounds.height, MASK_BLEED_PX);
-  const image = new ImageData(bounds.width, bounds.height);
-  for (let i = 0, p = 3; i < dilated.length; i += 1, p += 4) image.data[p] = dilated[i] ? 255 : 0;
-  const canvas = new OffscreenCanvas(bounds.width, bounds.height);
-  canvas.getContext("2d").putImageData(image, 0, 0);
-  const mask = { canvas, ...bounds };
-  if (masks.size >= MAX_MASKS) masks.delete(masks.keys().next().value);
-  masks.set(cacheKey, mask);
-  return mask;
+  const canvas = maskCanvasFromBuffer(dilated, bounds.width, bounds.height);
+  return cacheMask(cacheKey, { canvas, ...bounds });
+}
+
+function fillMask(modelKey, meshKey, islandIndex, width, height) {
+  const cacheKey = `${modelKey}|${meshKey}|${islandIndex}|${width}x${height}|fill`;
+  const cached = masks.get(cacheKey);
+  if (cached) return cached;
+  const entries = models.get(modelKey) || [];
+  const built = buildFillMaskBuffer(
+    entries.map((entry) => entry.model),
+    meshKey,
+    islandIndex,
+    width,
+    height,
+    { bleed: MASK_BLEED_PX, pad: MASK_PAD_PX },
+  );
+  if (!built) return null;
+  const canvas = maskCanvasFromBuffer(built.mask, built.width, built.height);
+  return cacheMask(cacheKey, { canvas, x: built.x, y: built.y, width: built.width, height: built.height });
 }
 
 async function ensureFont(font) {
@@ -105,11 +137,6 @@ function missingFor(request) {
   return any ? missing : null;
 }
 
-function itemBox(item, width, height) {
-  const t = item.uvTransform;
-  return { cx: t.u * width, cy: t.v * height, w: t.width * width, h: t.height * height, rotation: t.rotation, flipX: t.flipX };
-}
-
 function tracePolygons(context, polygons) {
   context.beginPath();
   for (const polygon of polygons) {
@@ -118,7 +145,7 @@ function tracePolygons(context, polygons) {
   }
 }
 
-function drawText(context, source, w, h) {
+function drawText(context, source, w, h, lockAspect = true) {
   const family = canvasFontFamily(source.font);
   const style = source.font.path ? "normal" : source.font.style || "normal";
   const weight = source.font.path ? 400 : source.font.weight || 400;
@@ -130,8 +157,12 @@ function drawText(context, source, w, h) {
   const ascent = metrics.actualBoundingBoxAscent || probe * 0.75;
   const descent = metrics.actualBoundingBoxDescent || probe * 0.2;
   const textHeight = Math.max(1, ascent + descent);
-  const fit = Math.min(w / textWidth, h / textHeight);
-  context.scale(fit, fit);
+  if (lockAspect) {
+    const fit = Math.min(w / textWidth, h / textHeight);
+    context.scale(fit, fit);
+  } else {
+    context.scale(w / textWidth, h / textHeight);
+  }
   context.fillStyle = source.color;
   context.textAlign = "center";
   context.textBaseline = "alphabetic";
@@ -140,15 +171,14 @@ function drawText(context, source, w, h) {
 
 function drawItemBody(context, item, box) {
   context.save();
-  context.translate(box.cx, box.cy);
-  context.rotate(box.rotation);
-  if (box.flipX) context.scale(-1, 1);
+  const m = itemMatrix(box);
+  context.transform(m.a, m.b, m.c, m.d, m.e, m.f);
   if (item.kind === "image") {
     const bitmap = sources.get(item.sourceKey);
     if (bitmap) context.drawImage(bitmap, -box.w / 2, -box.h / 2, box.w, box.h);
   } else if (item.kind === "text") {
-    drawText(context, item.source, box.w, box.h);
-  } else {
+    drawText(context, item.source, box.w, box.h, item.uvTransform?.lockAspect !== false);
+  } else if (item.kind === "shape") {
     const { shape, params, color, color2 } = item.source;
     tracePolygons(context, shapePolygons(shape, params, box.w, box.h));
     context.fillStyle = color;
@@ -173,6 +203,17 @@ function renderItemLayer(layer, request, item, width, height) {
   context.globalCompositeOperation = "source-over";
   context.globalAlpha = 1;
   context.clearRect(0, 0, width, height);
+  if (item.kind === "fill") {
+    if (!item.island || !request.modelKey) return null;
+    const mask = fillMask(request.modelKey, item.island.mesh, item.island.index, width, height);
+    if (!mask) return null;
+    context.fillStyle = item.source.color;
+    context.fillRect(mask.x, mask.y, mask.width, mask.height);
+    context.globalCompositeOperation = "destination-in";
+    context.drawImage(mask.canvas, mask.x, mask.y);
+    context.globalCompositeOperation = "source-over";
+    return mask;
+  }
   const mask = itemMask(request, item, width, height);
   context.save();
   if (mask) {
@@ -180,7 +221,7 @@ function renderItemLayer(layer, request, item, width, height) {
     context.rect(mask.x, mask.y, mask.width, mask.height);
     context.clip();
   }
-  drawItemBody(context, item, itemBox(item, width, height));
+  drawItemBody(context, item, itemBox(item, { width, height }));
   context.restore();
   if (mask) {
     context.globalCompositeOperation = "destination-in";
@@ -191,13 +232,13 @@ function renderItemLayer(layer, request, item, width, height) {
 }
 
 function clipShare(request, item, width, height) {
-  if (!item.clip || !item.island) return 0;
+  if (item.kind === "fill" || !item.clip || !item.island) return 0;
   const scaleX = STATS_SIDE / width;
   const scaleY = STATS_SIDE / height;
   const canvas = new OffscreenCanvas(STATS_SIDE, STATS_SIDE);
   const context = canvas.getContext("2d", { willReadFrequently: true });
   context.scale(scaleX, scaleY);
-  drawItemBody(context, item, itemBox(item, width, height));
+  drawItemBody(context, item, itemBox(item, { width, height }));
   const before = context.getImageData(0, 0, STATS_SIDE, STATS_SIDE).data;
   const mask = islandMask(request.modelKey, item.island.mesh, item.island.index, width, height);
   let total = 0;
@@ -217,13 +258,40 @@ function clipShare(request, item, width, height) {
   return total ? 1 - inside / total : 0;
 }
 
-function composite(request, { withBase, layers = false }) {
+function solidBackdropLayer(color, width, height) {
+  const [r, g, b] = hexToRgb(color);
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+    data[i + 3] = 255;
+  }
+  return {
+    name: "Backdrop",
+    opacity: 1,
+    blendMode: "normal",
+    hidden: false,
+    top: 0,
+    left: 0,
+    imageData: { width, height, data },
+  };
+}
+
+function composite(request, { backdrop, layers = false }) {
   const { width, height } = request.sheet;
   const out = new OffscreenCanvas(width, height);
   const context = out.getContext("2d");
-  if (withBase && base.bitmap) context.drawImage(base.bitmap, 0, 0, width, height);
-  const layer = new OffscreenCanvas(width, height);
   const psdLayers = [];
+  const mode = backdrop?.mode || "livery";
+  if (mode === "livery") {
+    if (base.bitmap) context.drawImage(base.bitmap, 0, 0, width, height);
+  } else if (mode === "color") {
+    context.fillStyle = backdrop.color || "#ffffff";
+    context.fillRect(0, 0, width, height);
+    if (layers) psdLayers.push(solidBackdropLayer(backdrop.color || "#ffffff", width, height));
+  }
+  const layer = new OffscreenCanvas(width, height);
   for (const item of request.items) {
     if (item.hidden && !layers) continue;
     renderItemLayer(layer, request, item, width, height);
@@ -275,14 +343,15 @@ async function compose(id, request) {
     return;
   }
   const { width, height } = request.sheet;
-  if ((request.mode === "flat" || request.mode === "rgba") && (!request.baseKey || base.key !== request.baseKey || !base.bitmap)) {
+  const backdrop = normalizeBackdrop(request.backdrop);
+  if ((request.mode === "flat" || request.mode === "rgba") && backdrop.mode === "livery" && (!request.baseKey || base.key !== request.baseKey || !base.bitmap)) {
     throw new Error("the base livery isn't loaded");
   }
   if (request.mode === "preview") {
-    const { out } = composite(request, { withBase: true });
+    const { out } = composite(request, { backdrop });
     const clipped = {};
     for (const item of request.items) {
-      if (item.hidden || !item.clip || !item.island) continue;
+      if (item.kind === "fill" || item.hidden || !item.clip || !item.island) continue;
       const share = clipShare(request, item, width, height);
       if (share > 0.02) clipped[item.id] = share;
     }
@@ -291,19 +360,21 @@ async function compose(id, request) {
     return;
   }
   if (request.mode === "stack" || request.mode === "flat") {
-    const { out } = composite(request, { withBase: request.mode === "flat" });
+    const effective = request.mode === "flat" ? backdrop : { mode: "clear", color: "#ffffff" };
+    const { out } = composite(request, { backdrop: effective });
     const bytes = await pngBytes(out);
     reply(id, { bytes, width, height }, [bytes.buffer]);
     return;
   }
   if (request.mode === "rgba") {
-    const { out } = composite(request, { withBase: true });
+    const { out } = composite(request, { backdrop });
     const rgba = new Uint8Array(out.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data.buffer);
     reply(id, { rgba, width, height }, [rgba.buffer]);
     return;
   }
   if (request.mode === "psd") {
-    const { out, psdLayers } = composite(request, { withBase: false, layers: true });
+    const effective = backdrop.mode === "color" ? backdrop : { mode: "clear", color: "#ffffff" };
+    const { out, psdLayers } = composite(request, { backdrop: effective, layers: true });
     const imageData = out.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height);
     const bytes = writePsdUint8Array({ width, height, imageData, children: psdLayers });
     reply(id, { bytes, width, height, layers: psdLayers.length }, [bytes.buffer]);
@@ -345,7 +416,27 @@ self.onmessage = async (event) => {
   try {
     if (op === "model") {
       const summary = buildModel(event.data.modelKey, event.data.meshes);
-      reply(id, summary, summary.meshes.map((mesh) => mesh.faceToIsland.buffer));
+      const transfer = [];
+      for (const mesh of summary.meshes) {
+        transfer.push(mesh.faceToIsland.buffer);
+        for (const island of mesh.islands) {
+          if (island.edges?.byteLength) transfer.push(island.edges.buffer);
+        }
+      }
+      reply(id, summary, transfer);
+      return;
+    }
+    if (op === "base-guide") {
+      if (event.data.key && base.key !== event.data.key) {
+        reply(id, { missing: { model: false, base: true, sources: [], fonts: [] } });
+        return;
+      }
+      if (!base.bitmap) {
+        reply(id, { bitmap: null });
+        return;
+      }
+      const bitmap = await createImageBitmap(base.bitmap);
+      reply(id, { bitmap }, [bitmap]);
       return;
     }
     if (op === "base") {
@@ -392,7 +483,8 @@ self.onmessage = async (event) => {
     }
     if (op === "island-at") {
       const entries = models.get(event.data.modelKey) || [];
-      reply(id, { hit: islandAtSheetPoint(entries.map((entry) => entry.model), event.data.x, event.data.y, event.data.width, event.data.height) });
+      const hits = islandsAtSheetPoint(entries.map((entry) => entry.model), event.data.x, event.data.y, event.data.width, event.data.height);
+      reply(id, { hit: hits[0] || null, hits });
       return;
     }
     if (op === "counterpart") {

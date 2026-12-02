@@ -1,3 +1,14 @@
+version: 6.5.6
+date: 2026-12-02
+> Upgrades Livery Canvas with template-free backdrops and sheet-only reference guides, crisp UV part outlines, one-click solid part colouring, and independent width/height, skew, vertical flip, and asymmetry controls.
+
+## New
+- Canvas backdrop modes, sheet-only guide & UV outlines | Switch **Backdrop** between **Livery**, **Clear**, and **Colour** so you can build liveries over vehicle paint or a solid base without baking a reference template onto the vehicle, exports, or written `.ytd` files. Any loaded template stays on the 2D sheet as an adjustable **Guide**, and **Parts** now draws crisp 1px screen-space UV outlines at every zoom level.
+- One-click part colouring (`Fill part`) | Flood any clicked vehicle or sheet UV part with a solid colour, with seam bleed clipped against neighbouring parts so closely packed panels never bleed into one another. **Fill part** stays armed across clicks, recolours existing fills in place, inserts below decals, and works with **Other side** mirroring and decal sets.
+- Non-uniform scaling, skew, vertical flip & asymmetry | Unlock **Lock aspect** for independent **Width** and **Height** sliders, four unlocked edge handles on the sheet (Shift toggles proportion lock, Ctrl resizes from centre), non-uniform text stretching, **Skew** (-60° to 60°), **Flip H / Flip V**, and **Unlink other side** on mirrored originals alongside explicit disabled controls on linked copies.
+
+---
+
 version: 6.5.5
 date: 2026-12-01
 > Fixes high-resolution `+hi.ytd` liveries being skipped when opening a base `.yft` model, rescues Photoshop Layer Styles silently dropped on real-world `.psd` files, and fixes 300 PPI strokes and patterns being over-scaled 4.17×.

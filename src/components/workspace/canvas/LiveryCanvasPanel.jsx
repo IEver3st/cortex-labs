@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FlipHorizontal2,
+  FlipVertical2,
   FolderOpen,
   Grid2x2,
   Grid3x3,
@@ -19,6 +20,8 @@ import {
   LockOpen,
   Minus,
   PackageOpen,
+  PaintBucket,
+  Ratio,
   Redo2,
   Save,
   Scan,
@@ -35,6 +38,7 @@ import { ColorLine, Slider } from "../parts";
 import LiveryWriteDialog from "../LiveryWriteDialog";
 import { CANVAS_FONTS, itemMeters } from "../../../lib/livery-canvas.js";
 import { PATTERN_KINDS, SHAPE_DEFAULTS, SHAPE_KINDS, SHAPE_PARAM_LIMITS } from "../../../lib/livery-canvas-shapes.js";
+import { MAX_SKEW_DEG } from "../../../lib/livery-canvas-transform.js";
 import { islandPlacementIssue } from "../../../lib/livery-canvas-geometry.js";
 import { fileNameOf } from "../../../lib/livery-set.js";
 import "./LiveryCanvas.css";
@@ -59,17 +63,18 @@ const PARAM_META = {
   phase: { label: "Offset", step: 0.05, format: (value) => `${Math.round(value * 100)}%` },
 };
 
-const KIND_ICON = { image: ImagePlus, text: Type };
+const KIND_ICON = { image: ImagePlus, text: Type, fill: PaintBucket };
 const DEFAULT_FONT = { id: CANVAS_FONTS[0].id, family: CANVAS_FONTS[0].family, weight: CANVAS_FONTS[0].weight, style: CANVAS_FONTS[0].style };
 
 const toDegrees = (radians) => (radians * 180) / Math.PI;
 const toRadians = (degrees) => (degrees * Math.PI) / 180;
 
-function FontSelect({ value, onChange, onPickFile, id }) {
+function FontSelect({ value, onChange, onPickFile, id, disabled = false }) {
   const current = value?.path ? "file" : value?.id || CANVAS_FONTS[0].id;
   return (
     <Select
       value={current}
+      disabled={disabled}
       onValueChange={async (next) => {
         if (next === "pick") {
           const font = await onPickFile();
@@ -81,7 +86,7 @@ function FontSelect({ value, onChange, onPickFile, id }) {
         if (font) onChange({ id: font.id, family: font.family, weight: font.weight, style: font.style });
       }}
     >
-      <SelectTrigger className="lv-select" id={id} aria-label="Font">
+      <SelectTrigger className="lv-select" id={id} aria-label="Font" disabled={disabled}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent className="lv-select-content">
@@ -104,9 +109,59 @@ function Note({ tone = "", children }) {
 
 function placingLabel(placing) {
   if (placing.name) return placing.name;
+  if (placing.kind === "fill") return "a part fill";
   if (placing.kind === "text") return `“${placing.source.text}”`;
   if (placing.kind === "shape") return SHAPE_META[placing.shape].label.toLowerCase();
   return fileNameOf(placing.source.path);
+}
+
+function BackdropSection({ canvas }) {
+  const { backdrop, base, guide } = canvas;
+  const showGuideOpacity = backdrop.mode !== "livery" && base.status === "ready" && guide.on;
+  return (
+    <div className="lv-cv-backdrop">
+      <span className="cx-label">Backdrop</span>
+      <div className="lv-seg" role="radiogroup" aria-label="Backdrop">
+        {[
+          ["livery", "Livery", "Draw the canvas over the loaded livery texture"],
+          ["clear", "Clear", "Transparent sheet: the vehicle's paint shows through, and any loaded image stays a sheet-only guide"],
+          ["color", "Colour", "Solid colour backdrop: any loaded image stays a sheet-only guide"],
+        ].map(([mode, label, title]) => (
+          <button
+            key={mode}
+            type="button"
+            role="radio"
+            aria-checked={backdrop.mode === mode}
+            className={`lv-seg-btn ${backdrop.mode === mode ? "is-on" : ""}`}
+            onClick={() => canvas.setBackdrop({ mode })}
+            title={title}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {backdrop.mode === "color" ? (
+        <ColorLine
+          label="Backdrop colour"
+          value={backdrop.color}
+          onChange={(color) => canvas.setBackdrop({ color }, "backdrop:color")}
+          onReset={() => canvas.setBackdrop({ color: "#ffffff" })}
+        />
+      ) : null}
+      {showGuideOpacity ? (
+        <Slider
+          id="lv-cv-guide-opacity"
+          label="Guide opacity"
+          value={Math.round(guide.opacity * 100)}
+          min={5}
+          max={100}
+          step={5}
+          format={(value) => `${Math.round(value)}%`}
+          onChange={(value) => canvas.setGuideOpacity(value / 100)}
+        />
+      ) : null}
+    </div>
+  );
 }
 
 function AddSection({ canvas }) {
@@ -114,6 +169,7 @@ function AddSection({ canvas }) {
   const [font, setFont] = useState(DEFAULT_FONT);
   const [color, setColor] = useState("#ffffff");
   const placing = canvas.placing;
+  const filling = placing?.kind === "fill" && !placing.kit;
   return (
     <div className="lv-cv-block">
       <span className="cx-label">Add</span>
@@ -121,6 +177,17 @@ function AddSection({ canvas }) {
         <button type="button" className="cx-btn lv-cv-add" onClick={canvas.pickImage} disabled={Boolean(canvas.busy)} title="Place a PNG, JPG, WebP or SVG of your own">
           <ImagePlus aria-hidden="true" />
           Image…
+        </button>
+        <button
+          type="button"
+          className={`cx-btn lv-cv-add ${filling ? "is-on" : ""}`}
+          aria-pressed={filling}
+          onClick={() => (filling ? canvas.cancelPlacing() : canvas.startFill())}
+          disabled={Boolean(canvas.busy)}
+          title="Fill a vehicle part with a solid colour"
+        >
+          <PaintBucket aria-hidden="true" />
+          Fill part
         </button>
         <button type="button" className="cx-btn lv-cv-add" onClick={canvas.openKit} title="Place a decal set you saved from another vehicle">
           <PackageOpen aria-hidden="true" />
@@ -161,12 +228,24 @@ function AddSection({ canvas }) {
         <ColorLine label="Text colour" value={color} onChange={setColor} onReset={() => setColor("#ffffff")} />
       </form>
       {placing ? (
-        <div className="lv-cv-placing" role="status">
-          <span>
-            {placing.total ? `${placing.kit}: ${placing.step} of ${placing.total}. ` : ""}
-            {`Click a part on the vehicle${canvas.stage === "model" ? "" : " or the sheet"} to place ${placingLabel(placing)}.`}
-          </span>
-          <button type="button" className="lv-link" onClick={canvas.cancelPlacing}>Cancel</button>
+        <div className="lv-cv-placing-stack">
+          <div className="lv-cv-placing" role="status">
+            <span>
+              {placing.total ? `${placing.kit}: ${placing.step} of ${placing.total}. ` : ""}
+              {filling
+                ? `Click parts on the vehicle${canvas.stage === "model" ? "" : " or the sheet"} to fill them. Esc stops.`
+                : `Click a part on the vehicle${canvas.stage === "model" ? "" : " or the sheet"} to place ${placingLabel(placing)}.`}
+            </span>
+            <button type="button" className="lv-link" onClick={canvas.cancelPlacing}>{filling ? "Done" : "Cancel"}</button>
+          </div>
+          {filling ? (
+            <ColorLine
+              label="Fill colour"
+              value={placing.source.color}
+              onChange={canvas.setFillColor}
+              onReset={() => canvas.setFillColor("#ffffff")}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -178,14 +257,20 @@ function ItemRow({ canvas, item, index, count }) {
   const Icon = item.kind === "shape" ? SHAPE_META[item.source.shape].icon : KIND_ICON[item.kind];
   const clipped = canvas.preview.clipped[item.id];
   const missing = item.kind === "image" && canvas.sources[item.source.path]?.error;
+  const missingPart = item.kind === "fill" && (
+    (canvas.model.status === "ready" && (!item.island || !canvas.islandInfo(item.island.mesh, item.island.index)))
+    || canvas.model.status === "none"
+    || canvas.model.status === "error"
+  );
   const label = canvas.itemLabel(item);
   return (
     <li className={`lv-cv-row ${selected ? "is-selected" : ""} ${item.hidden ? "is-hidden" : ""}`}>
       <button type="button" className="lv-cv-row-main" onClick={() => canvas.select(selected ? null : item.id)} aria-pressed={selected}>
         <Icon aria-hidden="true" className="lv-cv-row-icon" />
         <span className="lv-cv-row-name">{label}</span>
+        {item.kind === "fill" ? <span className="lv-cv-row-swatch" style={{ background: item.source.color }} aria-hidden="true" /> : null}
         {item.symmetry ? <Link2 aria-label="Linked to the other side" className="lv-cv-row-flag" /> : null}
-        {missing ? <CircleAlert aria-label="Image missing" className="lv-cv-row-flag is-error" /> : clipped ? <CircleAlert aria-label="Partly cut off" className="lv-cv-row-flag is-warn" /> : null}
+        {missing ? <CircleAlert aria-label="Image missing" className="lv-cv-row-flag is-error" /> : missingPart ? <CircleAlert aria-label="Part unavailable on this vehicle" className="lv-cv-row-flag is-warn" /> : clipped ? <CircleAlert aria-label="Partly cut off" className="lv-cv-row-flag is-warn" /> : null}
       </button>
       <button type="button" className="cx-icon-btn" onClick={() => canvas.update(item.id, { hidden: !item.hidden })}
         aria-label={item.hidden ? `Show ${label}` : `Hide ${label}`} title={item.hidden ? "Show" : "Hide"}>
@@ -209,37 +294,117 @@ function ItemRow({ canvas, item, index, count }) {
   );
 }
 
-function SizeSlider({ canvas, item }) {
+function SizeControls({ canvas, item, disabled = false }) {
   const meters = itemMeters(item);
   const t = item.uvTransform;
-  const resize = (ratio, key) => canvas.update(item.id, (current) => ({
-    ...current,
-    uvTransform: { ...current.uvTransform, width: t.width * ratio, height: t.height * ratio },
-  }), key);
-  if (meters) {
-    return (
-      <Slider id={`lv-cv-size-${item.id}`} label="Width" value={Math.min(4, Math.max(0.05, meters.width))} min={0.05} max={4} step={0.01}
-        format={(value) => `${value.toFixed(2)} m`}
-        onChange={(value) => resize(value / Math.max(1e-6, meters.width), `size:${item.id}`)} />
-    );
-  }
+  const locked = t.lockAspect !== false;
+
+  const setWidth = (nextWidthUv) => canvas.update(item.id, (current) => {
+    const ct = current.uvTransform;
+    if (ct.lockAspect !== false) {
+      const ratio = nextWidthUv / Math.max(1e-6, ct.width);
+      return { ...current, uvTransform: { ...ct, width: nextWidthUv, height: ct.height * ratio } };
+    }
+    return { ...current, uvTransform: { ...ct, width: nextWidthUv } };
+  }, `size-w:${item.id}`);
+
+  const setHeight = (nextHeightUv) => canvas.update(item.id, (current) => {
+    const ct = current.uvTransform;
+    if (ct.lockAspect !== false) {
+      const ratio = nextHeightUv / Math.max(1e-6, ct.height);
+      return { ...current, uvTransform: { ...ct, width: ct.width * ratio, height: nextHeightUv } };
+    }
+    return { ...current, uvTransform: { ...ct, height: nextHeightUv } };
+  }, `size-h:${item.id}`);
+
+  const toggleLock = () => canvas.setLockAspect(item.id, !locked);
+
+  const ppu = item.anchor?.ppu || 0;
+  const anchorW = item.anchor?.sheet?.[0] || canvas.sheet.width;
+  const anchorH = item.anchor?.sheet?.[1] || canvas.sheet.height;
+
   return (
-    <Slider id={`lv-cv-size-${item.id}`} label="Width" value={Math.min(100, Math.max(1, t.width * 100))} min={1} max={100} step={0.5}
-      format={(value) => `${value.toFixed(1)}% of the sheet`}
-      onChange={(value) => resize(value / 100 / Math.max(1e-6, t.width), `size:${item.id}`)} />
+    <div className="lv-cv-size">
+      <div className="lv-cv-size-head">
+        <span className="cx-label">Size</span>
+        <button
+          type="button"
+          className={`lv-cv-lock-btn ${locked ? "is-on" : ""}`}
+          aria-pressed={locked}
+          disabled={disabled}
+          onClick={toggleLock}
+          title={locked
+            ? "Proportions locked. Click to stretch width and height independently, or Shift-drag a corner."
+            : "Free stretch enabled. Click to lock proportions."}
+        >
+          <Ratio aria-hidden="true" />
+          <span>{locked ? "Lock aspect" : "Free stretch"}</span>
+        </button>
+      </div>
+      {meters ? (
+        <>
+          <Slider
+            id={`lv-cv-width-${item.id}`}
+            label="Width"
+            value={Math.min(4, Math.max(0.05, meters.width))}
+            min={0.05}
+            max={4}
+            step={0.01}
+            format={(value) => `${value.toFixed(2)} m`}
+            onChange={(value) => setWidth((value * ppu) / anchorW)}
+          />
+          <Slider
+            id={`lv-cv-height-${item.id}`}
+            label="Height"
+            value={Math.min(4, Math.max(0.05, meters.height))}
+            min={0.05}
+            max={4}
+            step={0.01}
+            format={(value) => `${value.toFixed(2)} m`}
+            onChange={(value) => setHeight((value * ppu) / anchorH)}
+          />
+        </>
+      ) : (
+        <>
+          <Slider
+            id={`lv-cv-width-${item.id}`}
+            label="Width"
+            value={Math.min(100, Math.max(1, t.width * 100))}
+            min={1}
+            max={100}
+            step={0.5}
+            format={(value) => `${value.toFixed(1)}%`}
+            onChange={(value) => setWidth(value / 100)}
+          />
+          <Slider
+            id={`lv-cv-height-${item.id}`}
+            label="Height"
+            value={Math.min(100, Math.max(1, t.height * 100))}
+            min={1}
+            max={100}
+            step={0.5}
+            format={(value) => `${value.toFixed(1)}%`}
+            onChange={(value) => setHeight(value / 100)}
+          />
+        </>
+      )}
+    </div>
   );
 }
 
 function ItemInspector({ canvas, item }) {
   const t = item.uvTransform;
+  const isFill = item.kind === "fill";
   const linked = Boolean(item.symmetry);
   const island = item.island ? canvas.islandInfo(item.island.mesh, item.island.index) : null;
   const issue = islandPlacementIssue(island, item.kind);
-  const clipped = canvas.preview.clipped[item.id];
+  const clipped = isFill ? 0 : canvas.preview.clipped[item.id];
   const hasTwin = canvas.doc.items.some((entry) => entry.symmetry?.of === item.id);
   const original = linked ? canvas.doc.items.find((entry) => entry.id === item.symmetry.of) : null;
   const shape = item.kind === "shape" ? item.source.shape : null;
   const setSource = (patch, key) => canvas.update(item.id, (current) => ({ ...current, source: { ...current.source, ...patch } }), key);
+  const skewDeg = Math.round(toDegrees(t.skew || 0));
+
   return (
     <div className="lv-cv-block lv-cv-inspector">
       <div className="lv-cv-inspector-head">
@@ -250,42 +415,62 @@ function ItemInspector({ canvas, item }) {
       </div>
 
       {issue.text ? <Note tone="warn">{issue.text}</Note> : null}
+      {isFill && (canvas.model.status === "none" || canvas.model.status === "error" || (canvas.model.status === "ready" && !island)) ? (
+        <Note tone="warn">This fill's part isn't available on this vehicle, so it can't be drawn or exported. Remove it or place it again.</Note>
+      ) : null}
       {!item.island ? <Note>Not on a livery part, so it isn't clipped and won't follow a part.</Note> : null}
       {clipped ? <Note tone="warn">{`${Math.round(clipped * 100)}% of it falls outside its part and is cut off. Canvas doesn't carry items across UV seams; place a second copy on the neighbouring part if it must continue.`}</Note> : null}
-      {original ? <Note>{`Follows ${canvas.itemLabel(original)} on the other side${item.symmetry.mode === "mirrored" ? " as a mirror image" : ""}. Its look follows the original; Re-mirror moves it to match the original's place.`}</Note> : null}
+      {original ? <Note>{`Follows ${canvas.itemLabel(original)} on the other side${item.symmetry.mode === "mirrored" ? " as a mirror image" : ""}. Unlink to change this side only.`}</Note> : null}
+
+      {isFill ? (
+        <ColorLine
+          label="Fill colour"
+          value={item.source.color}
+          onChange={(color) => setSource({ color }, `color:${item.id}`)}
+          onReset={() => setSource({ color: "#ffffff" })}
+          disabled={linked}
+        />
+      ) : null}
 
       {item.kind === "text" ? (
         <>
           <TextField key={item.id} item={item} canvas={canvas} disabled={linked} />
-          <FontSelect value={item.source.font} onChange={(font) => canvas.updateText(item.id, { font })} onPickFile={canvas.pickFont} id={`lv-cv-font-${item.id}`} />
-          <ColorLine label="Colour" value={item.source.color} onChange={(color) => setSource({ color }, `color:${item.id}`)} onReset={() => setSource({ color: "#ffffff" })} />
+          <FontSelect value={item.source.font} onChange={(font) => canvas.updateText(item.id, { font })} onPickFile={canvas.pickFont} id={`lv-cv-font-${item.id}`} disabled={linked} />
+          <ColorLine label="Colour" value={item.source.color} onChange={(color) => setSource({ color }, `color:${item.id}`)} onReset={() => setSource({ color: "#ffffff" })} disabled={linked} />
           <Slider id={`lv-cv-spacing-${item.id}`} label="Letter spacing" value={item.source.letterSpacing} min={-0.2} max={1} step={0.01}
-            format={(value) => `${Math.round(value * 100)}%`} onChange={(value) => canvas.updateText(item.id, { letterSpacing: value })} />
+            disabled={linked} format={(value) => `${Math.round(value * 100)}%`} onChange={(value) => canvas.updateText(item.id, { letterSpacing: value })} />
         </>
       ) : null}
 
       {shape ? (
         <>
-          <ColorLine label={PATTERN_KINDS.includes(shape) ? "First colour" : "Colour"} value={item.source.color} onChange={(color) => setSource({ color }, `color:${item.id}`)} onReset={() => setSource({ color: "#ffffff" })} />
+          <ColorLine label={PATTERN_KINDS.includes(shape) ? "First colour" : "Colour"} value={item.source.color} onChange={(color) => setSource({ color }, `color:${item.id}`)} onReset={() => setSource({ color: "#ffffff" })} disabled={linked} />
           {PATTERN_KINDS.includes(shape) ? (
-            <ColorLine label="Second colour" value={item.source.color2 || "#1d3f9e"} onChange={(color2) => setSource({ color2 }, `color2:${item.id}`)} onReset={() => setSource({ color2: "#1d3f9e" })} />
+            <ColorLine label="Second colour" value={item.source.color2 || "#1d3f9e"} onChange={(color2) => setSource({ color2 }, `color2:${item.id}`)} onReset={() => setSource({ color2: "#1d3f9e" })} disabled={linked} />
           ) : null}
           {Object.keys(SHAPE_DEFAULTS[shape]).map((param) => {
             const [min, max] = SHAPE_PARAM_LIMITS[param];
             const meta = PARAM_META[param];
             return (
               <Slider key={param} id={`lv-cv-${param}-${item.id}`} label={meta.label} value={item.source.params[param]} min={min} max={max} step={meta.step}
-                format={meta.format} onChange={(value) => setSource({ params: { ...item.source.params, [param]: value } }, `${param}:${item.id}`)} />
+                disabled={linked} format={meta.format} onChange={(value) => setSource({ params: { ...item.source.params, [param]: value } }, `${param}:${item.id}`)} />
             );
           })}
         </>
       ) : null}
 
-      <SizeSlider canvas={canvas} item={item} />
-      <Slider id={`lv-cv-rotation-${item.id}`} label="Rotation" value={Math.round(toDegrees(t.rotation))} min={-180} max={180} step={1}
-        format={(value) => `${Math.round(value)}°`} onChange={(value) => canvas.update(item.id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, rotation: toRadians(value) } }), `rotation:${item.id}`)} />
+      {!isFill ? (
+        <>
+          <SizeControls canvas={canvas} item={item} disabled={linked} />
+          <Slider id={`lv-cv-rotation-${item.id}`} label="Rotation" value={Math.round(toDegrees(t.rotation))} min={-180} max={180} step={1}
+            format={(value) => `${Math.round(value)}°`} onChange={(value) => canvas.update(item.id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, rotation: toRadians(value) } }), `rotation:${item.id}`)} />
+          <Slider id={`lv-cv-skew-${item.id}`} label="Skew" value={skewDeg} min={-MAX_SKEW_DEG} max={MAX_SKEW_DEG} step={1}
+            disabled={linked} format={(value) => `${Math.round(value)}°`} onChange={(value) => canvas.update(item.id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, skew: toRadians(value) } }), `skew:${item.id}`)} />
+        </>
+      ) : null}
+
       <Slider id={`lv-cv-opacity-${item.id}`} label="Opacity" value={Math.round(item.opacity * 100)} min={0} max={100} step={1}
-        format={(value) => `${Math.round(value)}%`} onChange={(value) => canvas.update(item.id, { opacity: value / 100 }, `opacity:${item.id}`)} />
+        disabled={linked} format={(value) => `${Math.round(value)}%`} onChange={(value) => canvas.update(item.id, { opacity: value / 100 }, `opacity:${item.id}`)} />
 
       <div className="lv-cv-toggles">
         <div className="lv-seg" role="radiogroup" aria-label="Blend">
@@ -296,31 +481,51 @@ function ItemInspector({ canvas, item }) {
             </button>
           ))}
         </div>
-        <div className="lv-seg" role="group" aria-label="Item options">
-          <button type="button" className={`lv-seg-btn ${item.clip ? "is-on" : ""}`} aria-pressed={item.clip} disabled={linked || !item.island}
-            onClick={() => canvas.update(item.id, { clip: !item.clip })} title="Cut the item to its part's edges">
-            Clip to part
-          </button>
-          <button type="button" className={`lv-seg-btn ${t.flipX ? "is-on" : ""}`} aria-pressed={t.flipX}
-            onClick={() => canvas.update(item.id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, flipX: !current.uvTransform.flipX } }))}
-            title="Flip left to right">
-            Flip
-          </button>
-        </div>
+        {!isFill ? (
+          <div className="lv-seg lv-cv-item-opts" role="group" aria-label="Item options">
+            <button type="button" className={`lv-seg-btn ${item.clip ? "is-on" : ""}`} aria-pressed={item.clip} disabled={linked || !item.island}
+              onClick={() => canvas.update(item.id, { clip: !item.clip })} title="Cut the item to its part's edges">
+              Clip to part
+            </button>
+            <button
+              type="button"
+              className={`lv-seg-btn lv-cv-flip-btn ${t.flipX ? "is-on" : ""}`}
+              aria-pressed={t.flipX}
+              aria-label="Flip left to right"
+              onClick={() => canvas.update(item.id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, flipX: !current.uvTransform.flipX } }))}
+              title="Flip left to right"
+            >
+              <FlipHorizontal2 aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`lv-seg-btn lv-cv-flip-btn ${t.flipY ? "is-on" : ""}`}
+              aria-pressed={t.flipY}
+              aria-label="Flip top to bottom"
+              disabled={linked}
+              onClick={() => canvas.update(item.id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, flipY: !current.uvTransform.flipY } }))}
+              title={linked ? "Unlink to flip this side on its own" : "Flip top to bottom"}
+            >
+              <FlipVertical2 aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="lv-cv-actions">
-        <button type="button" className="cx-btn" onClick={() => canvas.fitToPart(item.id)} disabled={!item.island} title="Stretch it over its whole part, lined up with the vehicle">
-          <Scan aria-hidden="true" />
-          Fit to part
-        </button>
+        {!isFill ? (
+          <button type="button" className="cx-btn" onClick={() => canvas.fitToPart(item.id)} disabled={!item.island} title="Stretch it over its whole part, lined up with the vehicle">
+            <Scan aria-hidden="true" />
+            Fit to part
+          </button>
+        ) : null}
         {linked ? (
           <>
             <button type="button" className="cx-btn" onClick={() => canvas.remirror(item.id)} title="Place it again from the original's position">
               <Link2 aria-hidden="true" />
               Re-mirror
             </button>
-            <button type="button" className="cx-btn" onClick={() => canvas.unlink(item.id)} title="Stop following the original">
+            <button type="button" className="cx-btn" onClick={() => canvas.unlink(item.id)} title="Stop following the original so this side can differ">
               <Unlink aria-hidden="true" />
               Unlink
             </button>
@@ -328,15 +533,25 @@ function ItemInspector({ canvas, item }) {
         ) : (
           <>
             <button type="button" className="cx-btn" onClick={() => canvas.mirror(item.id, "readable")} disabled={!item.anchor}
-              title={hasTwin ? "Move the other side's copy to match" : "Copy it to the matching spot on the other side, reading the right way"}>
+              title={isFill
+                ? (hasTwin ? "Update the fill on the matching part on the other side" : "Fill the matching part on the other side too")
+                : (hasTwin ? "Move the other side's copy to match" : "Copy it to the matching spot on the other side, reading the right way")}>
               <Link2 aria-hidden="true" />
               {hasTwin ? "Update other side" : "Other side"}
             </button>
-            <button type="button" className="cx-btn" onClick={() => canvas.mirror(item.id, "mirrored")} disabled={!item.anchor || item.kind === "text"}
-              title={item.kind === "text" ? "Text would read backwards" : "Copy it to the other side as a mirror image, so it points the same way along the vehicle"}>
-              <FlipHorizontal2 aria-hidden="true" />
-              Mirror image
-            </button>
+            {!isFill ? (
+              <button type="button" className="cx-btn" onClick={() => canvas.mirror(item.id, "mirrored")} disabled={!item.anchor || item.kind === "text"}
+                title={item.kind === "text" ? "Text would read backwards" : "Copy it to the other side as a mirror image, so it points the same way along the vehicle"}>
+                <FlipHorizontal2 aria-hidden="true" />
+                Mirror image
+              </button>
+            ) : null}
+            {hasTwin ? (
+              <button type="button" className="cx-btn" onClick={() => canvas.unlinkTwins(item.id)} title="Unlink the copy on the other side so both sides can differ">
+                <Unlink aria-hidden="true" />
+                Unlink other side
+              </button>
+            ) : null}
           </>
         )}
         <button type="button" className="cx-btn" onClick={() => canvas.duplicate(item.id)} title="Duplicate">
@@ -369,7 +584,9 @@ function TextField({ item, canvas, disabled }) {
 }
 
 function OutputSection({ canvas, s }) {
+  const mode = canvas.backdrop.mode;
   const owned = canvas.base.classification.owned;
+  const canWriteBackdrop = mode !== "livery" || owned;
   const layersBlocked = canvas.outputBlocker(false);
   const flatBlocked = canvas.outputBlocker(true);
   const slots = canvas.slots;
@@ -383,6 +600,21 @@ function OutputSection({ canvas, s }) {
     : { blocked: "This vehicle has no liveries in its own dictionaries yet. Add one in the list above, then write the canvas over it." };
   const hasItems = Boolean(canvas.doc.items.length);
   const writable = Boolean(s.isTauriRuntime && /\.yft$/i.test(s.modelPath || ""));
+  const flatTooltip = flatBlocked || (
+    mode === "clear" ? "Same as PNG while Backdrop is Clear (items on transparency)"
+      : mode === "color" ? "The canvas flattened onto the solid backdrop colour"
+        : "The canvas flattened onto your base"
+  );
+  const psdTooltip = layersBlocked || (
+    mode === "color"
+      ? "One raster layer per item plus the solid backdrop layer. Text is exported as pixels"
+      : "One raster layer per item. Text is exported as pixels"
+  );
+  const replaceTooltip = planned.blocked || flatBlocked || (
+    mode === "clear" ? `Replace livery ${number} with the transparent canvas`
+      : mode === "color" ? `Replace livery ${number} with the canvas over the solid backdrop colour`
+        : `Replace livery ${number} with the canvas over your base`
+  );
   return (
     <div className="lv-cv-block">
       <span className="cx-label">Export</span>
@@ -391,12 +623,12 @@ function OutputSection({ canvas, s }) {
           <Download aria-hidden="true" />
           PNG
         </button>
-        <button type="button" className="cx-btn" onClick={() => canvas.runExport("psd")} disabled={Boolean(layersBlocked || canvas.busy)} title={layersBlocked || "One raster layer per item. Text is exported as pixels"}>
+        <button type="button" className="cx-btn" onClick={() => canvas.runExport("psd")} disabled={Boolean(layersBlocked || canvas.busy)} title={psdTooltip}>
           <Download aria-hidden="true" />
           Layered PSD
         </button>
         <button type="button" className="cx-btn" onClick={() => canvas.runExport("flat")} disabled={Boolean(flatBlocked || canvas.busy)}
-          title={flatBlocked || "The canvas flattened onto your base"}>
+          title={flatTooltip}>
           <Download aria-hidden="true" />
           Flattened PNG
         </button>
@@ -431,14 +663,14 @@ function OutputSection({ canvas, s }) {
                 </SelectContent>
               </Select>
               <button type="button" className="cx-btn is-primary" disabled={Boolean(planned.blocked || flatBlocked || canvas.busy)} onClick={() => canvas.openWrite(number)}
-                title={planned.blocked || flatBlocked || `Replace livery ${number} with the canvas over your base`}>
+                title={replaceTooltip}>
                 <Download aria-hidden="true" />
                 {`Replace livery ${number}…`}
               </button>
             </div>
           ) : null}
-          {owned && planned.blocked ? <Note>{planned.blocked}</Note>
-            : owned && hasItems && flatBlocked ? <Note tone="warn">{flatBlocked}</Note> : null}
+          {canWriteBackdrop && planned.blocked ? <Note>{planned.blocked}</Note>
+            : canWriteBackdrop && (hasItems || mode === "color") && flatBlocked ? <Note tone="warn">{flatBlocked}</Note> : null}
         </>
       ) : null}
 
@@ -464,7 +696,7 @@ export default function LiveryCanvasPanel({ canvas, s }) {
         <div className="lv-group-head">
           <h3 className="lv-group-title" id="lv-cv-title">Canvas</h3>
         </div>
-        <p className="lv-cv-intro">Place your own images, text and stripes on the vehicle, and see them on the model and the flat sheet as you go. Nothing is written until you export or replace a livery.</p>
+        <p className="lv-cv-intro">Fill parts, place your own images, text and stripes on the vehicle, and see them on the model and the flat sheet as you go. Nothing is written until you export or replace a livery.</p>
         <div className="lv-cv-actions">
           <button type="button" className="cx-btn is-primary" onClick={canvas.start}>Start a canvas</button>
           <button type="button" className="cx-btn" onClick={canvas.openCanvas}>
@@ -476,12 +708,21 @@ export default function LiveryCanvasPanel({ canvas, s }) {
     );
   }
 
-  const { doc, model, base } = canvas;
+  const { doc, model, base, backdrop } = canvas;
   const items = doc.items;
-  const baseNote = base.status === "error" ? { tone: "error", text: base.error }
-    : base.classification.kind === "none" ? { tone: "warn", text: "No base yet: preview a livery above or choose one in the Livery step to see the canvas on the vehicle." }
-      : base.classification.owned ? { tone: "", text: `Base: ${base.classification.label}` }
-        : { tone: "warn", text: base.classification.reason };
+  let baseNote = null;
+  if (backdrop.mode === "livery") {
+    baseNote = base.status === "error" ? { tone: "error", text: base.error }
+      : base.classification.kind === "none" ? { tone: "warn", text: "No base yet: preview a livery above, choose one in the Livery step, or switch Backdrop to Clear or Colour." }
+        : base.classification.owned ? { tone: "", text: `Base: ${base.classification.label}` }
+          : { tone: "warn", text: base.classification.reason };
+  } else if (base.status === "error") {
+    baseNote = { tone: "error", text: base.error };
+  } else if (base.path) {
+    baseNote = { tone: "", text: `Guide: ${fileNameOf(base.path)}. Shown on the sheet only, never on the vehicle or in exports.` };
+  } else if (!canvas.slots.length) {
+    baseNote = { tone: "", text: `Using a ${canvas.sheet.width} × ${canvas.sheet.height} ${backdrop.mode === "clear" ? "transparent" : "solid colour"} sheet.` };
+  }
   const modelTone = model.status === "error" || model.status === "none" ? "warn" : model.status === "loading" ? "busy" : "";
 
   return (
@@ -503,8 +744,10 @@ export default function LiveryCanvasPanel({ canvas, s }) {
 
       {model.text ? <Note tone={modelTone}>{model.text}</Note> : null}
       {model.problems.slice(0, 3).map((problem) => <Note key={problem} tone="warn">{problem}</Note>)}
-      <Note tone={baseNote.tone}>{baseNote.text}</Note>
+      {baseNote ? <Note tone={baseNote.tone}>{baseNote.text}</Note> : null}
       {canvas.preview.error ? <Note tone="error">{canvas.preview.error}</Note> : null}
+
+      <BackdropSection canvas={canvas} />
 
       <div className="lv-cv-check">
         <span>Show on the vehicle</span>
@@ -546,7 +789,7 @@ export default function LiveryCanvasPanel({ canvas, s }) {
             ))}
           </ul>
         </div>
-      ) : <p className="lv-cv-intro">Add an image, text or a shape, then click where it goes on the vehicle or the sheet.</p>}
+      ) : <p className="lv-cv-intro">Fill a part or add an image, text or shape, then click where it goes on the vehicle or the sheet.</p>}
 
       {canvas.selected ? <ItemInspector canvas={canvas} item={canvas.selected} /> : null}
 

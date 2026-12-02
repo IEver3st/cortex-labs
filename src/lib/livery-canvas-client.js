@@ -195,7 +195,7 @@ export function createCanvasRenderer() {
     async prepareFont(font) {
       return loadCanvasFontOnPage(font);
     },
-    compose({ modelKey, baseKey, sheet, items, sourceKeys }, mode) {
+    compose({ modelKey, baseKey, backdrop, sheet, items, sourceKeys }, mode) {
       const prepared = items.map((item) => ({
         id: item.id,
         kind: item.kind,
@@ -209,10 +209,17 @@ export function createCanvasRenderer() {
         hidden: item.hidden,
         sourceKey: item.kind === "image" ? sourceKeys[item.id] || "" : "",
       }));
-      return run({ op: "compose", request: { modelKey, baseKey, sheet, items: prepared, mode } });
+      return run({ op: "compose", request: { modelKey, baseKey, backdrop, sheet, items: prepared, mode } });
+    },
+    baseGuide(key) {
+      if (!key) return Promise.resolve(null);
+      return run({ op: "base-guide", key }).then((result) => result.bitmap || null);
     },
     islandAt(modelKey, x, y, width, height) {
       return run({ op: "island-at", modelKey, x, y, width, height }).then((result) => result.hit || null);
+    },
+    islandsAt(modelKey, x, y, width, height) {
+      return run({ op: "island-at", modelKey, x, y, width, height }).then((result) => result.hits || (result.hit ? [result.hit] : []));
     },
     counterpart(modelKey, source, options) {
       return run({ op: "counterpart", modelKey, source, options }).then((result) => result.result);
