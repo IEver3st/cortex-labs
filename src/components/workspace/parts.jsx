@@ -91,11 +91,15 @@ export function Slider({ label, value, min, max, step, format, onChange, id, dis
   );
 }
 
-function HexInput({ value, onCommit, label }) {
+function HexInput({ value, onCommit, label, disabled = false }) {
   const [draft, setDraft] = useState(value);
   const cancellingRef = useRef(false);
   useEffect(() => setDraft(value), [value]);
   const commit = () => {
+    if (disabled) {
+      setDraft(value);
+      return;
+    }
     if (cancellingRef.current) {
       cancellingRef.current = false;
       setDraft(value);
@@ -111,6 +115,7 @@ function HexInput({ value, onCommit, label }) {
       value={draft}
       spellCheck={false}
       maxLength={7}
+      disabled={disabled}
       aria-label={`${label} hex value`}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
@@ -126,31 +131,33 @@ function HexInput({ value, onCommit, label }) {
   );
 }
 
-export function ColorLine({ label, value, onChange, onReset, selected, onSelect }) {
+export function ColorLine({ label, value, onChange, onReset, selected, onSelect, disabled = false }) {
   return (
     <div
-      className={`lv-color ${selected ? "is-selected" : ""}`}
-      onClick={onSelect}
+      className={`lv-color ${selected ? "is-selected" : ""} ${disabled ? "is-disabled" : ""}`.trim()}
+      onClick={disabled ? undefined : onSelect}
       role={onSelect ? "button" : undefined}
-      tabIndex={onSelect ? 0 : undefined}
+      tabIndex={onSelect && !disabled ? 0 : undefined}
       aria-pressed={onSelect ? selected : undefined}
+      aria-disabled={disabled || undefined}
       onKeyDown={(event) => {
-        if (onSelect && (event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) {
+        if (!disabled && onSelect && (event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) {
           event.preventDefault();
           onSelect();
         }
       }}
     >
       <span className="lv-chip" style={{ "--chip": value }}>
-        <ColorInput value={value} onChange={onChange} label={`${label} colour`} />
+        <ColorInput value={value} onChange={onChange} label={`${label} colour`} disabled={disabled} />
       </span>
       <span className="lv-color-label">{label}</span>
       <span onClick={(event) => event.stopPropagation()}>
-        <HexInput value={value} onCommit={onChange} label={label} />
+        <HexInput value={value} onCommit={onChange} label={label} disabled={disabled} />
       </span>
       <button
         type="button"
         className="cx-icon-btn lv-color-reset"
+        disabled={disabled}
         onClick={(event) => {
           event.stopPropagation();
           onReset();

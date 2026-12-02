@@ -302,6 +302,9 @@ function ColorPanel({ anchor, value, label, onChange, onClose }) {
 export function ColorInput({ value, onChange, label, className = "cx-color-hit", swatch = false, disabled = false }) {
   const buttonRef = useRef(null);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
   const close = useCallback((refocus) => {
     setOpen(false);
     if (refocus) buttonRef.current?.focus({ preventScroll: true });

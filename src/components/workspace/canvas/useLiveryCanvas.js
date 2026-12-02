@@ -17,6 +17,7 @@ import {
   canvasFontKey,
   canvasLiveryBinding,
   canvasLiverySlots,
+  canvasModelBlockReason,
   canvasSourcePaths,
   classifyCanvasBase,
   createCanvasDoc,
@@ -25,12 +26,15 @@ import {
   itemLabel,
   itemMeters,
   moveCanvasItem,
+  normalizeBackdrop,
+  normalizeHex,
   parseCanvasDoc,
   parseDecalKit,
   planCanvasSlotWrite,
   relinkCanvasSource,
   removeCanvasItems,
   replaceOnlyProblem,
+  resolveFillTarget,
   samePath,
   serializeCanvasDoc,
   updateCanvasItem,
@@ -48,11 +52,13 @@ import {
 import { canvasErrorText, createCanvasRenderer, decodeCanvasImage, loadCanvasFontOnPage, measureCanvasText } from "../../../lib/livery-canvas-client.js";
 
 const STAGE_KEY = "cortex.liveryCanvas.stage";
+const GUIDE_KEY = "cortex.liveryCanvas.guide";
 const PREVIEW_DELAY_MS = 120;
 const DEFAULT_METERS = { image: 0.6, text: 0.7, stripe: 1.6, band: 1.4, chevron: 0.8, outline: 0.8, battenburg: 1.2, check: 1.2 };
 const DEFAULT_ASPECT = { stripe: 5, band: 6, chevron: 1.3, outline: 1.6, battenburg: 3, check: 3 };
 const FALLBACK_SHARE = 0.15;
 const ISLAND_COLORS = { fill: "rgba(140, 150, 165, 0.22)", focus: "rgba(255, 255, 255, 0.42)" };
+const DEFAULT_GUIDE = { on: true, opacity: 0.45 };
 
 let nextId = 0;
 const makeId = () => `c${Date.now().toString(36)}${(nextId += 1).toString(36)}`;
@@ -69,6 +75,28 @@ function readStage() {
 function writeStage(value) {
   try {
     localStorage.setItem(STAGE_KEY, value);
+  } catch {
+    return;
+  }
+}
+
+function readGuide() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GUIDE_KEY) || "null");
+    if (!raw || typeof raw !== "object") return DEFAULT_GUIDE;
+    const opacity = Number(raw.opacity);
+    return {
+      on: raw.on !== false,
+      opacity: Number.isFinite(opacity) ? Math.min(1, Math.max(0.05, opacity)) : DEFAULT_GUIDE.opacity,
+    };
+  } catch {
+    return DEFAULT_GUIDE;
+  }
+}
+
+function writeGuide(value) {
+  try {
+    localStorage.setItem(GUIDE_KEY, JSON.stringify({ on: Boolean(value.on), opacity: value.opacity }));
   } catch {
     return;
   }
@@ -213,7 +241,13 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
   docRef.current = doc;
   const modelRef = useRef(null);
   const [stage, setStageState] = useState(readStage);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedIdState] = useState(null);
+  const selectionGenRef = useRef(0);
+  const select = useCallback((id) => {
+    selectionGenRef.current += 1;
+    setSelectedIdState(id);
+  }, []);
+  const placingBusyRef = useRef(false);
   const [placing, setPlacing] = useState(null);
   const [hover, setHover] = useState(null);
   const [model, setModel] = useState(IDLE_MODEL);
@@ -225,6 +259,11 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
   const [overlay, setOverlay] = useState({ bitmap: null, on: true });
   const overlayRef = useRef(overlay);
   overlayRef.current = overlay;
+  const [guidePref, setGuidePref] = useState(readGuide);
+  const [guideBitmap, setGuideBitmap] = useState({ key: "", bitmap: null });
+  const guideBitmapRef = useRef(guideBitmap);
+  guideBitmapRef.current = guideBitmap;
+  const [fillColor, setFillColorState] = useState("#ffffff");
   const [pins, setPins] = useState(() => new Map());
   const pendingPinRef = useRef(null);
   const [showOnModel, setShowOnModel] = useState(true);
@@ -250,11 +289,30 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     rendererRef.current = null;
     overlayRef.current.bitmap?.close?.();
     setOverlay((current) => (current.bitmap ? { ...current, bitmap: null } : current));
+    guideBitmapRef.current.bitmap?.close?.();
+    setGuideBitmap((current) => (current.bitmap ? { key: "", bitmap: null } : current));
   }, []);
 
   const setStage = useCallback((value) => {
     setStageState(value);
     writeStage(value);
+  }, []);
+
+  const setGuideOn = useCallback((on) => {
+    setGuidePref((current) => {
+      const next = { ...current, on: Boolean(on) };
+      writeGuide(next);
+      return next;
+    });
+  }, []);
+
+  const setGuideOpacity = useCallback((opacity) => {
+    const clamped = Math.min(1, Math.max(0.05, Number(opacity) || DEFAULT_GUIDE.opacity));
+    setGuidePref((current) => {
+      const next = { ...current, opacity: clamped };
+      writeGuide(next);
+      return next;
+    });
   }, []);
 
   const say = useCallback((tone, text) => setNotice(text ? { tone, text } : null), []);
@@ -270,19 +328,36 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     setDoc(next);
   }, [history, setDoc]);
 
+  const backdrop = useMemo(() => normalizeBackdrop(doc?.backdrop), [doc?.backdrop]);
+
+  const setBackdrop = useCallback((patch, key = null) => {
+    commit((current) => {
+      const nextBackdrop = normalizeBackdrop({ ...current.backdrop, ...patch });
+      const prev = normalizeBackdrop(current.backdrop);
+      if (prev.mode === nextBackdrop.mode && prev.color === nextBackdrop.color) return current;
+      return { ...current, backdrop: nextBackdrop };
+    }, key);
+  }, [commit]);
+
   const start = useCallback(() => {
     if (!modelPath) return;
     history.clear();
-    s.setLiveryCanvas((current) => current || createCanvasDoc({ model: modelPath, sheet: { width: DEFAULT_SHEET_SIZE, height: DEFAULT_SHEET_SIZE } }));
+    const hasInitialBase = Boolean(s.texturePath || Number.isInteger(s.gameLivery));
+    const initialBackdrop = { mode: hasInitialBase ? "livery" : "clear", color: "#ffffff" };
+    s.setLiveryCanvas((current) => current || createCanvasDoc({
+      model: modelPath,
+      sheet: { width: DEFAULT_SHEET_SIZE, height: DEFAULT_SHEET_SIZE },
+      backdrop: initialBackdrop,
+    }));
     say("", "");
   }, [history, modelPath, s, say]);
 
   const close = useCallback(() => {
     setPlacing(null);
-    setSelectedId(null);
+    select(null);
     history.clear();
     s.setLiveryCanvas(null);
-  }, [history, s]);
+  }, [history, s, select]);
 
   const undo = useCallback(() => {
     const current = docRef.current;
@@ -306,10 +381,10 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
 
   useEffect(() => {
     history.clear();
-    setSelectedId(null);
+    select(null);
     setPlacing(null);
     setPins((current) => (current.size ? new Map() : current));
-  }, [modelPath]);
+  }, [modelPath, select]);
 
   const api = s.viewerApiRef?.current || null;
   const modelReady = engaged && s.viewerReady && !s.modelLoading;
@@ -377,6 +452,11 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
       if (!current.bitmap) return current;
       current.bitmap.close?.();
       return { ...current, bitmap: null };
+    });
+    setGuideBitmap((current) => {
+      if (!current.bitmap) return current;
+      current.bitmap.close?.();
+      return { key: "", bitmap: null };
     });
     return undefined;
   }, [engaged, s.viewerApiRef]);
@@ -513,11 +593,41 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
 
   const composeRequest = useCallback((items = drawable) => ({
     modelKey: model.status === "ready" ? model.key : "",
-    baseKey: base.status === "ready" ? base.key : "",
+    baseKey: backdrop.mode === "livery" && base.status === "ready" ? base.key : "",
+    backdrop,
     sheet,
     items,
     sourceKeys,
-  }), [drawable, model, base, sheet, sourceKeys]);
+  }), [drawable, model, base, backdrop, sheet, sourceKeys]);
+
+  // Sheet-only guide bitmap: cloned once per base key only when viewing the sheet
+  // with Backdrop set to Clear or Colour and Guide toggled on. Never enters compose.
+  const wantGuide = engaged && backdrop.mode !== "livery" && stage !== "model" && guidePref.on && base.status === "ready" && Boolean(base.key);
+  useEffect(() => {
+    if (!wantGuide) {
+      setGuideBitmap((current) => {
+        if (!current.bitmap) return current;
+        current.bitmap.close?.();
+        return { key: "", bitmap: null };
+      });
+      return undefined;
+    }
+    if (guideBitmapRef.current.key === base.key && guideBitmapRef.current.bitmap) return undefined;
+    let cancelled = false;
+    renderer().baseGuide(base.key)
+      .then((bitmap) => {
+        if (cancelled) {
+          bitmap?.close?.();
+          return;
+        }
+        setGuideBitmap((current) => {
+          current.bitmap?.close?.();
+          return { key: base.key, bitmap: bitmap || null };
+        });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [wantGuide, base.key, renderer]);
 
   const visibleCount = drawable.filter((item) => !item.hidden).length;
   const generation = useRef(0);
@@ -542,7 +652,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
         context.drawImage(result.bitmap, 0, 0);
         result.bitmap.close?.();
         const viewerApi = s.viewerApiRef?.current;
-        const onModel = showOnModel && visibleCount > 0 && base.status === "ready";
+        const onModel = showOnModel && (backdrop.mode !== "livery" || (visibleCount > 0 && base.status === "ready"));
         viewerApi?.setCompositeTexture?.(onModel ? canvas : null);
         setPreview((current) => ({ revision: current.revision + 1, clipped: result.clipped || {}, busy: false, error: "" }));
       } catch (error) {
@@ -551,7 +661,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
       }
     }, PREVIEW_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [engaged, composeRequest, renderer, previewCanvas, sheet, showOnModel, visibleCount, base.status, model.status, s.viewerApiRef]);
+  }, [engaged, composeRequest, renderer, previewCanvas, sheet, showOnModel, backdrop.mode, visibleCount, base.status, model.status, s.viewerApiRef]);
 
   const selectedIsland = doc?.items.find((item) => item.id === selectedId)?.island || null;
   const selectedIslandKey = selectedIsland ? `${selectedIsland.mesh}#${selectedIsland.index}` : "";
@@ -590,13 +700,55 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     const { width, height } = sheet;
     const meters = request.size?.width || DEFAULT_METERS[request.shape || request.kind] || 0.6;
     const aspect = request.aspect || DEFAULT_ASPECT[request.shape] || 1;
+    if (request.kind === "fill") {
+      if (!entry || !Number.isInteger(target.face) || !target.bary) {
+        return { refused: "Click a part of the livery to fill it." };
+      }
+      const islandIndex = model.meshes.get(entry.key)?.faceToIsland?.[target.face] ?? -1;
+      const island = islandIndex >= 0 ? islandInfo(entry.key, islandIndex) : null;
+      if (!island) return { refused: "Click a part of the livery to fill it." };
+      const issue = islandPlacementIssue(island, "fill");
+      const uv = uvFromBarycentric(entry.data, target.face, target.bary);
+      const tile = island.tile || (uv ? [Math.floor(uv[0]), Math.floor(uv[1])] : [0, 0]);
+      const [x, y] = uv ? uvToSheet(uv[0] - tile[0], uv[1] - tile[1], width, height, entry.data.originTop) : [width / 2, height / 2];
+      const orientation = orientationAt(entry.data, target.face, { up: built.axes.up, forward: built.axes.forward, width, height });
+      const ppu = orientation?.pixelsPerUnit || 0;
+      const frame = await renderer().islandFrame(model.key, entry.key, islandIndex, { up: built.axes.up, forward: built.axes.forward, width, height }).catch(() => null);
+      const uvTransform = frame
+        ? { u: frame.x / width, v: frame.y / height, width: Math.max(1e-4, frame.width / width), height: Math.max(1e-4, frame.height / height), rotation: frame.rotation, flipX: false, flipY: false, skew: 0, lockAspect: true }
+        : { u: x / width, v: y / height, width: 0.1, height: 0.1, rotation: 0, flipX: false, flipY: false, skew: 0, lockAspect: true };
+      const candidateIslands = [{ mesh: entry.key, index: islandIndex }];
+      if (Array.isArray(target.hits) && target.hits.length) {
+        for (const h of target.hits) candidateIslands.push({ mesh: h.mesh, index: h.island });
+      } else if (island.shared && uv) {
+        const overlapping = await renderer().islandsAt(model.key, x, y, width, height).catch(() => []);
+        for (const h of overlapping) candidateIslands.push({ mesh: h.mesh, index: h.island });
+      }
+      return {
+        island: { mesh: entry.key, index: islandIndex },
+        candidateIslands,
+        anchor: { mesh: entry.key, face: target.face, bary: target.bary, ...(ppu > 0 ? { ppu, sheet: [width, height] } : {}) },
+        uvTransform,
+        issue,
+      };
+    }
     if (!entry || !Number.isInteger(target.face) || !target.bary) {
       const w = width * FALLBACK_SHARE;
       const h = w / aspect;
       return {
         island: null,
         anchor: null,
-        uvTransform: { u: (target.x ?? width / 2) / width, v: (target.y ?? height / 2) / height, width: w / width, height: h / height, rotation: 0, flipX: Boolean(request.flipX) },
+        uvTransform: {
+          u: (target.x ?? width / 2) / width,
+          v: (target.y ?? height / 2) / height,
+          width: w / width,
+          height: h / height,
+          rotation: 0,
+          flipX: Boolean(request.flipX),
+          flipY: Boolean(request.flipY),
+          skew: request.skew || 0,
+          lockAspect: request.lockAspect !== false,
+        },
         issue: { level: "warn", text: "That spot isn't on a livery part, so the item isn't clipped to one." },
       };
     }
@@ -619,10 +771,20 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     const fit = Math.min(1, (width * 0.9) / w, (height * 0.9) / h);
     w *= fit;
     h *= fit;
-    let uvTransform = { u: x / width, v: y / height, width: w / width, height: h / height, rotation: orientation?.rotation || 0, flipX: Boolean(request.flipX) };
+    let uvTransform = {
+      u: x / width,
+      v: y / height,
+      width: w / width,
+      height: h / height,
+      rotation: orientation?.rotation || 0,
+      flipX: Boolean(request.flipX),
+      flipY: Boolean(request.flipY),
+      skew: request.skew || 0,
+      lockAspect: request.lockAspect !== false,
+    };
     if (PATTERN_KINDS.includes(request.shape) && island) {
       const frame = await renderer().islandFrame(model.key, entry.key, islandIndex, { up: built.axes.up, forward: built.axes.forward, width, height });
-      if (frame) uvTransform = { u: frame.x / width, v: frame.y / height, width: frame.width / width, height: frame.height / height, rotation: frame.rotation, flipX: false };
+      if (frame) uvTransform = { u: frame.x / width, v: frame.y / height, width: frame.width / width, height: frame.height / height, rotation: frame.rotation, flipX: false, flipY: false, skew: 0, lockAspect: true };
     }
     return {
       island: island ? { mesh: entry.key, index: islandIndex } : null,
@@ -634,38 +796,65 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
   }, [sheet, model, islandInfo, renderer]);
 
   const placeAt = useCallback(async (target) => {
-    const request = placing;
-    if (!request) return;
-    const result = await placementFor(target, request);
-    if (result.refused) {
-      say("warn", result.refused);
-      return;
-    }
-    const id = makeId();
-    const item = {
-      id,
-      kind: request.kind,
-      name: request.name || "",
-      source: request.source,
-      island: result.island,
-      anchor: result.anchor,
-      uvTransform: result.uvTransform,
-      opacity: request.opacity ?? 1,
-      blend: request.blend || "normal",
-      clip: request.clip !== false,
-    };
+    const request = placingRef.current;
+    if (!request || placingBusyRef.current) return;
+    placingBusyRef.current = true;
     try {
-      commit((current) => addCanvasItem(current, item));
-    } catch (error) {
-      say("error", errorMessage(error));
-      return;
+      const result = await placementFor(target, request);
+      if (result.refused) {
+        say("warn", result.refused);
+        return;
+      }
+      let insertIndex = undefined;
+      if (request.kind === "fill" && !request.kit && result.island) {
+        const decision = resolveFillTarget(docRef.current?.items || [], result.candidateIslands || [result.island]);
+        if (decision.action === "refuse") {
+          say("warn", decision.reason);
+          return;
+        }
+        if (decision.action === "recolor") {
+          commit((current) => updateCanvasItem(current, decision.id, { source: { color: request.source.color }, hidden: false }));
+          select(decision.selectId);
+          say(result.issue?.level || "", result.issue?.text || "");
+          return;
+        }
+        insertIndex = decision.index;
+      }
+      const id = makeId();
+      const item = {
+        id,
+        kind: request.kind,
+        name: request.name || "",
+        source: request.source,
+        island: result.island,
+        anchor: result.anchor,
+        uvTransform: result.uvTransform,
+        opacity: request.opacity ?? 1,
+        blend: request.blend || "normal",
+        clip: request.kind === "fill" ? true : request.clip !== false,
+      };
+      try {
+        commit((current) => {
+          if (request.kind === "fill") {
+            const firstNonFill = current.items.findIndex((entry) => entry.kind !== "fill");
+            const index = Number.isInteger(insertIndex) ? insertIndex : (firstNonFill === -1 ? current.items.length : firstNonFill);
+            return addCanvasItem(current, item, { index });
+          }
+          return addCanvasItem(current, item);
+        });
+      } catch (error) {
+        say("error", errorMessage(error));
+        return;
+      }
+      select(id);
+      say(result.issue?.level || "", result.issue?.text || "");
+      const queue = request.queue || [];
+      if (queue.length) setPlacing({ ...queue[0], queue: queue.slice(1), total: request.total, step: (request.step || 1) + 1 });
+      else if (request.kind !== "fill" || request.kit) setPlacing(null);
+    } finally {
+      placingBusyRef.current = false;
     }
-    setSelectedId(id);
-    say(result.issue?.level || "", result.issue?.text || "");
-    const queue = request.queue || [];
-    if (queue.length) setPlacing({ ...queue[0], queue: queue.slice(1), total: request.total, step: (request.step || 1) + 1 });
-    else setPlacing(null);
-  }, [placing, placementFor, commit, say]);
+  }, [placementFor, commit, say, select]);
 
   const placeAtRef = useRef(placeAt);
   placeAtRef.current = placeAt;
@@ -733,15 +922,16 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
 
   const placeOnSheet = useCallback(async (x, y) => {
     if (!placingRef.current) return;
-    let hit = null;
+    let hits = [];
     if (model.status === "ready") {
       try {
-        hit = await renderer().islandAt(model.key, x, y, sheet.width, sheet.height);
+        hits = await renderer().islandsAt(model.key, x, y, sheet.width, sheet.height);
       } catch {
-        hit = null;
+        hits = [];
       }
     }
-    if (hit) await placeAtRef.current({ mesh: hit.mesh, face: hit.face, bary: hit.bary });
+    const hit = hits[0] || null;
+    if (hit) await placeAtRef.current({ mesh: hit.mesh, face: hit.face, bary: hit.bary, hits });
     else await placeAtRef.current({ x, y });
   }, [model, renderer, sheet]);
 
@@ -749,13 +939,52 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     if (model.status !== "ready" || !placingRef.current) return;
     const hit = await renderer().islandAt(model.key, x, y, sheet.width, sheet.height).catch(() => null);
     if (!hit) {
-      setHover({ level: "warn", text: "Not on a livery part", island: null });
+      if (placingRef.current?.kind === "fill") {
+        setHover({ level: "refuse", text: "Click a part of the livery to fill it", island: null });
+      } else {
+        setHover({ level: "warn", text: "Not on a livery part", island: null });
+      }
       return;
     }
     const island = islandInfo(hit.mesh, hit.island);
     const issue = islandPlacementIssue(island, placingRef.current?.kind || "image");
     setHover({ level: issue.level || "ok", text: issue.text || `Part ${hit.island + 1}`, island: { mesh: hit.mesh, island: hit.island } });
   }, [model, renderer, sheet, islandInfo]);
+
+  const selectAtSheetPoint = useCallback(async (x, y) => {
+    const gen = (selectionGenRef.current += 1);
+    if (model.status !== "ready") {
+      setSelectedIdState(null);
+      return;
+    }
+    const hits = await renderer().islandsAt(model.key, x, y, sheet.width, sheet.height).catch(() => []);
+    if (gen !== selectionGenRef.current) return;
+    if (hits.length) {
+      const hitKeys = new Set(hits.map((h) => `${h.mesh}#${h.island}`));
+      const fills = docRef.current?.items || [];
+      for (let i = fills.length - 1; i >= 0; i -= 1) {
+        const entry = fills[i];
+        if (entry.kind === "fill" && !entry.hidden && !entry.locked && entry.island && hitKeys.has(`${entry.island.mesh}#${entry.island.index}`)) {
+          setSelectedIdState(entry.id);
+          return;
+        }
+      }
+    }
+    setSelectedIdState(null);
+  }, [model, renderer, sheet]);
+
+  const startFill = useCallback((color) => {
+    const chosen = normalizeHex(color || fillColor, "#ffffff");
+    setFillColorState(chosen);
+    setPlacing({ kind: "fill", source: { color: chosen }, name: "" });
+    say("", "");
+  }, [fillColor, say]);
+
+  const setFillColor = useCallback((color) => {
+    const chosen = normalizeHex(color, "#ffffff");
+    setFillColorState(chosen);
+    setPlacing((current) => (current?.kind === "fill" ? { ...current, source: { color: chosen } } : current));
+  }, []);
 
   const pickImage = useCallback(async () => {
     try {
@@ -813,28 +1042,61 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
   const updateText = useCallback((id, sourcePatch) => {
     const item = docRef.current?.items.find((entry) => entry.id === id);
     if (!item || item.kind !== "text") return;
+    const prevSource = item.source;
+    const prevBoxAspect = (item.uvTransform.width * sheet.width) / Math.max(1e-6, item.uvTransform.height * sheet.height);
     const source = { ...item.source, ...sourcePatch };
     if (!source.text.trim()) return;
     update(id, (current) => ({ ...current, source: { ...current.source, ...sourcePatch } }), `text:${id}`);
     const wanted = `${source.text}\n${source.letterSpacing}\n${canvasFontKey(source.font)}`;
-    loadCanvasFontOnPage(source.font)
-      .then(() => measureCanvasText(source).aspect)
+    Promise.all([loadCanvasFontOnPage(prevSource.font).catch(() => null), loadCanvasFontOnPage(source.font)])
+      .then(() => {
+        const nextAspect = measureCanvasText(source).aspect;
+        const prevAspect = measureCanvasText(prevSource).aspect;
+        return { nextAspect, prevAspect };
+      })
       .catch(() => null)
-      .then((aspect) => {
-        if (!aspect) return;
+      .then((measured) => {
+        if (!measured?.nextAspect) return;
         update(id, (current) => {
           if (`${current.source.text}\n${current.source.letterSpacing}\n${canvasFontKey(current.source.font)}` !== wanted) return current;
           const t = current.uvTransform;
-          const width = (t.height * sheet.height * aspect) / sheet.width;
+          const stretch = t.lockAspect === false && measured.prevAspect > 0 && Number.isFinite(prevBoxAspect)
+            ? prevBoxAspect / measured.prevAspect
+            : 1;
+          const width = (t.height * sheet.height * measured.nextAspect * stretch) / sheet.width;
           return Math.abs(width - t.width) < 1e-9 ? current : { ...current, uvTransform: { ...t, width } };
         }, `text:${id}`);
       });
   }, [update, sheet]);
 
+  const setLockAspect = useCallback((id, locked) => {
+    const item = docRef.current?.items.find((entry) => entry.id === id);
+    if (!item || item.kind === "fill") return;
+    update(id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, lockAspect: Boolean(locked) } }), `lock-aspect:${id}`);
+    if (locked && item.kind === "text") {
+      const source = item.source;
+      const wanted = `${source.text}\n${source.letterSpacing}\n${canvasFontKey(source.font)}`;
+      loadCanvasFontOnPage(source.font)
+        .then(() => measureCanvasText(source).aspect)
+        .catch(() => null)
+        .then((aspect) => {
+          if (!aspect) return;
+          update(id, (current) => {
+            if (current.kind !== "text" || current.uvTransform.lockAspect === false) return current;
+            if (`${current.source.text}\n${current.source.letterSpacing}\n${canvasFontKey(current.source.font)}` !== wanted) return current;
+            const t = current.uvTransform;
+            const width = (t.height * sheet.height * aspect) / sheet.width;
+            return Math.abs(width - t.width) < 1e-9 ? current : { ...current, uvTransform: { ...t, width } };
+          }, `lock-aspect:${id}`);
+        });
+    }
+  }, [update, sheet]);
+
   const remove = useCallback((ids) => {
     if (!ids.length) return;
     commit((current) => removeCanvasItems(current, ids));
-    setSelectedId((current) => (ids.includes(current) ? null : current));
+    selectionGenRef.current += 1;
+    setSelectedIdState((current) => (ids.includes(current) ? null : current));
     setNotice(null);
   }, [commit]);
 
@@ -843,19 +1105,28 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
   const duplicate = useCallback((id) => {
     const item = docRef.current?.items.find((entry) => entry.id === id);
     if (!item) return;
-    const copy = { ...item, id: makeId(), symmetry: null, uvTransform: { ...item.uvTransform, u: item.uvTransform.u + 0.02, v: item.uvTransform.v + 0.02 } };
+    const copy = item.kind === "fill"
+      ? { ...item, id: makeId(), symmetry: null }
+      : { ...item, id: makeId(), symmetry: null, uvTransform: { ...item.uvTransform, u: item.uvTransform.u + 0.02, v: item.uvTransform.v + 0.02 } };
     try {
-      commit((current) => addCanvasItem(current, copy));
-      setSelectedId(copy.id);
+      commit((current) => {
+        if (item.kind === "fill") {
+          const origIndex = current.items.findIndex((entry) => entry.id === id);
+          return addCanvasItem(current, copy, origIndex >= 0 ? { index: origIndex + 1 } : undefined);
+        }
+        return addCanvasItem(current, copy);
+      });
+      select(copy.id);
     } catch (error) {
       say("error", errorMessage(error));
     }
-  }, [commit, say]);
+  }, [commit, say, select]);
 
   const fitToPart = useCallback(async (id) => {
     const item = docRef.current?.items.find((entry) => entry.id === id);
     const built = modelRef.current;
-    if (!item?.island || model.status !== "ready" || !built) {
+    if (!item || item.kind === "fill") return;
+    if (!item.island || model.status !== "ready" || !built) {
       say("warn", "The item isn't on a livery part.");
       return;
     }
@@ -864,7 +1135,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
       say("warn", "That part's shape can't be read.");
       return;
     }
-    update(id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, u: frame.x / sheet.width, v: frame.y / sheet.height, width: frame.width / sheet.width, height: frame.height / sheet.height, rotation: frame.rotation } }));
+    update(id, (current) => ({ ...current, uvTransform: { ...current.uvTransform, u: frame.x / sheet.width, v: frame.y / sheet.height, width: frame.width / sheet.width, height: frame.height / sheet.height, rotation: frame.rotation, skew: 0 } }));
   }, [model, renderer, sheet, update, say]);
 
   const mirror = useCallback(async (id, mode = "readable") => {
@@ -872,20 +1143,24 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     const item = current?.items.find((entry) => entry.id === id);
     const built = modelRef.current;
     if (!item || item.symmetry) return;
+    const effectiveMode = item.kind === "fill" ? "readable" : mode;
     if (!item.anchor || model.status !== "ready" || !built) {
       say("warn", "Place the item on the model or on a livery part first, so Cortex knows where it sits.");
       return;
     }
-    if (item.kind === "text" && mode === "mirrored") {
+    if (item.kind === "text" && effectiveMode === "mirrored") {
       say("warn", "Text can't be mirrored: it would read backwards on the other side.");
       return;
     }
     setBusy("Finding the other side…");
     try {
       const { width, height } = sheet;
-      const centre = await renderer().islandAt(model.key, item.uvTransform.u * width, item.uvTransform.v * height, width, height).catch(() => null);
-      const moved = centre && (!item.island || (centre.mesh === item.island.mesh && centre.island === item.island.index));
-      const from = moved ? { ...item.anchor, mesh: centre.mesh, face: centre.face, bary: centre.bary } : item.anchor;
+      let from = item.anchor;
+      if (item.kind !== "fill") {
+        const centre = await renderer().islandAt(model.key, item.uvTransform.u * width, item.uvTransform.v * height, width, height).catch(() => null);
+        const moved = centre && (!item.island || (centre.mesh === item.island.mesh && centre.island === item.island.index));
+        if (moved) from = { ...item.anchor, mesh: centre.mesh, face: centre.face, bary: centre.bary };
+      }
       const found = await renderer().counterpart(model.key, { mesh: from.mesh, face: from.face, bary: from.bary }, { axis: built.axes.side, offset: built.axes.offset });
       if (found.status !== "found") {
         say("warn", found.text);
@@ -894,6 +1169,16 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
       const entry = [...built.objects.values()].find((candidate) => candidate.key === found.mesh);
       const sourceEntry = [...built.objects.values()].find((candidate) => candidate.key === from.mesh);
       const island = found.island >= 0 ? islandInfo(found.mesh, found.island) : null;
+      if (item.kind === "fill") {
+        if (!island) {
+          say("warn", "The other side isn't on a livery part.");
+          return;
+        }
+        if (found.mesh === item.island?.mesh && found.island === item.island?.index) {
+          say("warn", "Both sides share this part, so the fill already covers both.");
+          return;
+        }
+      }
       const issue = islandPlacementIssue(island, item.kind);
       if (issue.level === "refuse") {
         say("warn", issue.text);
@@ -910,17 +1195,35 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
       const [x, y] = uvToSheet(uv[0] - tile[0], uv[1] - tile[1], width, height, entry.data.originTop);
       const meters = itemMeters(item);
       const ppu = orientation.pixelsPerUnit;
-      const w = meters && ppu > 0 ? meters.width * ppu : item.uvTransform.width * width;
-      const h = meters && ppu > 0 ? meters.height * ppu : item.uvTransform.height * height;
-      const right = readsRight(item.uvTransform.flipX, sourceOrientation?.mirrored);
-      const wantRight = mode === "readable" ? right : !right;
-      const flipX = wantRight ? Boolean(orientation.mirrored) : !orientation.mirrored;
+      let transform;
+      if (item.kind === "fill") {
+        const frame = await renderer().islandFrame(model.key, found.mesh, found.island, { up: built.axes.up, forward: built.axes.forward, width, height }).catch(() => null);
+        transform = frame
+          ? { u: frame.x / width, v: frame.y / height, width: Math.max(1e-4, frame.width / width), height: Math.max(1e-4, frame.height / height), rotation: frame.rotation, flipX: false, flipY: false, skew: 0, lockAspect: true }
+          : { u: x / width, v: y / height, width: 0.1, height: 0.1, rotation: 0, flipX: false, flipY: false, skew: 0, lockAspect: true };
+      } else {
+        const w = meters && ppu > 0 ? meters.width * ppu : item.uvTransform.width * width;
+        const h = meters && ppu > 0 ? meters.height * ppu : item.uvTransform.height * height;
+        const right = readsRight(item.uvTransform.flipX, sourceOrientation?.mirrored);
+        const wantRight = effectiveMode === "readable" ? right : !right;
+        const flipX = wantRight ? Boolean(orientation.mirrored) : !orientation.mirrored;
+        transform = {
+          u: x / width,
+          v: y / height,
+          width: w / width,
+          height: h / height,
+          rotation: orientation.rotation,
+          flipX,
+          flipY: item.uvTransform.flipY === true,
+          skew: item.uvTransform.skew || 0,
+          lockAspect: item.uvTransform.lockAspect !== false,
+        };
+      }
       const existing = current.items.find((candidate) => candidate.symmetry?.of === id);
-      const transform = { u: x / width, v: y / height, width: w / width, height: h / height, rotation: orientation.rotation, flipX };
       const anchor = { mesh: found.mesh, face: found.face, bary: found.bary, ...(ppu > 0 ? { ppu, sheet: [width, height] } : {}) };
       if (existing) {
-        update(existing.id, (twinItem) => ({ ...twinItem, island: island ? { mesh: found.mesh, index: found.island } : null, anchor, uvTransform: transform, symmetry: { of: id, mode } }));
-        setSelectedId(existing.id);
+        update(existing.id, (twinItem) => ({ ...twinItem, island: island ? { mesh: found.mesh, index: found.island } : null, anchor, uvTransform: transform, symmetry: { of: id, mode: effectiveMode } }));
+        select(existing.id);
       } else {
         const twin = {
           id: makeId(),
@@ -932,20 +1235,26 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
           uvTransform: transform,
           opacity: item.opacity,
           blend: item.blend,
-          clip: item.clip,
+          clip: item.kind === "fill" ? true : item.clip,
           hidden: item.hidden,
-          symmetry: { of: id, mode },
+          symmetry: { of: id, mode: effectiveMode },
         };
-        commit((latest) => addCanvasItem(latest, twin));
-        setSelectedId(twin.id);
+        commit((latest) => {
+          if (item.kind === "fill") {
+            const origIndex = latest.items.findIndex((entry) => entry.id === id);
+            return addCanvasItem(latest, twin, origIndex >= 0 ? { index: origIndex + 1 } : undefined);
+          }
+          return addCanvasItem(latest, twin);
+        });
+        select(twin.id);
       }
-      say(issue.level, issue.text || (mode === "readable" ? "Placed on the other side, reading the right way." : "Placed on the other side as a mirror image."));
+      say(issue.level, issue.text || (item.kind === "fill" ? "Filled the matching part on the other side." : effectiveMode === "readable" ? "Placed on the other side, reading the right way." : "Placed on the other side as a mirror image."));
     } catch (error) {
       say("error", `The other side couldn't be found: ${errorMessage(error)}.`);
     } finally {
       setBusy("");
     }
-  }, [model, renderer, sheet, islandInfo, update, commit, say]);
+  }, [model, renderer, sheet, islandInfo, update, commit, say, select]);
 
   const remirror = useCallback((twinId) => {
     const twin = docRef.current?.items.find((entry) => entry.id === twinId);
@@ -956,6 +1265,16 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
   }, [mirror]);
 
   const unlink = useCallback((id) => update(id, (item) => ({ ...item, symmetry: null })), [update]);
+
+  const unlinkTwins = useCallback((sourceId) => {
+    commit((current) => {
+      if (!current.items.some((item) => item.symmetry?.of === sourceId)) return current;
+      return {
+        ...current,
+        items: current.items.map((item) => (item.symmetry?.of === sourceId ? { ...item, symmetry: null } : item)),
+      };
+    });
+  }, [commit]);
 
   const nudge = useCallback((id, dx, dy) => {
     update(id, (item) => (item.locked ? item : { ...item, uvTransform: { ...item.uvTransform, u: item.uvTransform.u + dx / sheet.width, v: item.uvTransform.v + dy / sheet.height } }), `nudge:${id}`);
@@ -980,23 +1299,23 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
 
   const outputBlocker = useCallback((needsBase) => {
     const current = docRef.current;
-    if (!current?.items.length) return "The canvas is empty.";
+    const mode = normalizeBackdrop(current?.backdrop).mode;
+    if (!current?.items.length && !(needsBase && mode === "color")) return "The canvas is empty.";
     if (missing.length) {
       const names = missing.map((entry) => fileNameOf(entry.path));
       return `${names.join(", ")} ${names.length === 1 ? "is" : "are"} missing, so ${names.length === 1 ? "its item" : "their items"} would be left out. Locate ${names.length === 1 ? "it" : "them"} under Missing files, or remove ${names.length === 1 ? "that item" : "those items"}.`;
     }
     if (current.items.some((item) => item.kind === "image" && !sources[item.source.path]?.key)) return "Wait for the canvas's images to finish loading.";
-    if (current.items.some((item) => item.island && item.clip) && (model.status === "loading" || (model.status === "idle" && !modelReady))) {
-      return "Wait for Cortex to finish finding the livery's parts.";
-    }
-    if (needsBase) {
+    const modelBlock = canvasModelBlockReason(current.items, model.status, { modelReady, hasIsland: islandInfo });
+    if (modelBlock) return modelBlock;
+    if (needsBase && mode === "livery") {
       if (writtenOver || (pinned && base.status === "error" && samePath(base.path, pinned.path))) return `Livery ${baseSlot} already has this canvas written into it, so drawing over it again would put the canvas on twice. Choose the livery's own source file (PSD, PDN or PNG) as the base in the Livery step.`;
       if (!classification.owned) return classification.reason;
       if (base.status === "loading") return "Wait for the base livery to finish loading.";
       if (base.status !== "ready") return base.error || "The base livery isn't loaded, so there is nothing to put the canvas over.";
     }
     return "";
-  }, [missing, sources, model.status, modelReady, classification, base, writtenOver, baseSlot]);
+  }, [missing, sources, model.status, modelReady, islandInfo, classification, base, writtenOver, baseSlot]);
 
   const names = useMemo(() => canvasExportNames(modelPath), [modelPath]);
 
@@ -1049,7 +1368,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
         docRef.current = next;
         setDoc(next);
       }
-      setSelectedId(null);
+      select(null);
       const notes = [];
       if (opened.model && !samePath(opened.model, modelPath)) notes.push(`It was made for ${fileNameOf(opened.model)}, so parts may not line up.`);
       if (dropped.length) notes.push(`${dropped.length} ${dropped.length === 1 ? "item" : "items"} couldn't be read.`);
@@ -1057,7 +1376,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     } catch (error) {
       say("error", `The canvas couldn't be opened: ${errorMessage(error)}.`);
     }
-  }, [modelPath, commit, history, setDoc, say]);
+  }, [modelPath, commit, history, setDoc, say, select]);
 
   const locate = useCallback(async (entry) => {
     const extensions = entry.kind === "image" ? CANVAS_IMAGE_EXTENSIONS : CANVAS_FONT_EXTENSIONS;
@@ -1109,6 +1428,9 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
         blend: entry.blend,
         clip: entry.clip,
         flipX: entry.flipX,
+        flipY: entry.flipY,
+        skew: entry.skew,
+        lockAspect: entry.lockAspect,
       }));
       setPlacing({ ...queue[0], queue: queue.slice(1), total: queue.length, step: 1, kit: kit.name });
       say("", "");
@@ -1124,7 +1446,8 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     number,
     sheet,
     base: classification,
-  }), [modelPath, dictionaries.list, signPrefix, sheet, classification]);
+    backdrop,
+  }), [modelPath, dictionaries.list, signPrefix, sheet, classification, backdrop]);
 
   const openWrite = useCallback((number) => {
     const planned = slotPlan(number);
@@ -1198,7 +1521,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     }
     if (event.key === "Escape") {
       if (placingRef.current) setPlacing(null);
-      else setSelectedId(null);
+      else select(null);
       return;
     }
     if (!selectedId) return;
@@ -1210,10 +1533,12 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     const step = event.shiftKey ? 10 : 1;
     const moves = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, -step], arrowdown: [0, step] };
     if (moves[key]) {
+      const currentItem = docRef.current?.items.find((entry) => entry.id === selectedId);
+      if (currentItem?.kind === "fill") return;
       handled();
       nudge(selectedId, ...moves[key]);
     }
-  }, [redo, undo, remove, nudge, selectedId]);
+  }, [redo, undo, remove, nudge, selectedId, select]);
 
   const keyHandlerRef = useRef(onKeyDown);
   keyHandlerRef.current = onKeyDown;
@@ -1229,18 +1554,27 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     available: Boolean(enabled && modelPath),
     engaged,
     doc,
+    backdrop,
+    setBackdrop,
     stage,
     setStage,
     sheet,
     model,
     base: { ...base, classification, slot: baseSlot },
+    guide: { on: guidePref.on, opacity: guidePref.opacity, bitmap: guideBitmap.bitmap },
+    setGuideOn,
+    setGuideOpacity,
     dictionaries,
     slots: slotInfo.slots,
     selected,
     selectedId,
-    select: setSelectedId,
+    select,
+    selectAtSheetPoint,
     placing,
     cancelPlacing: () => setPlacing(null),
+    fillColor,
+    startFill,
+    setFillColor,
     hover,
     preview,
     previewCanvas,
@@ -1261,6 +1595,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     commit,
     update,
     updateText,
+    setLockAspect,
     remove,
     reorder,
     duplicate,
@@ -1269,6 +1604,7 @@ export default function useLiveryCanvas(s, { enabled = true, keysEnabled = true 
     mirror,
     remirror,
     unlink,
+    unlinkTwins,
     pickImage,
     pickFont,
     startText,

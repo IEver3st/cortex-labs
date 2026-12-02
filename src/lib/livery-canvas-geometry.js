@@ -1,4 +1,5 @@
 import { buildUvIslands } from "./template-map.js";
+import { dilateMaskEuclidean, rasterizeCoverageMask } from "./template-overlay.js";
 
 const EPSILON = 1e-12;
 const BARY_TOLERANCE = 1e-3;
@@ -316,6 +317,10 @@ export function markTwinIslands(models) {
 export function islandPlacementIssue(island, kind) {
   if (!island) return { level: "", text: "" };
   const sharedText = "Both sides of the vehicle use this part of the sheet, so whatever goes here shows on both, and one side reads mirrored.";
+  if (kind === "fill") {
+    if (island.shared) return { level: "warn", text: "Both sides of the vehicle use this part of the sheet, so filling it colours both sides." };
+    return { level: "", text: "" };
+  }
   if (kind === "text") {
     if (island.shared) return { level: "refuse", text: `Text can't go here. ${sharedText}` };
     if (island.mirrored || island.mixed) return { level: "refuse", text: "Text can't go here: this part's UVs are mirrored, so text would read backwards on the vehicle." };
@@ -528,8 +533,9 @@ function pointInTriangle2d(px, py, uvs) {
   return !(negative && positive);
 }
 
-export function islandAtSheetPoint(models, x, y, width, height) {
-  if (![x, y, width, height].every(finite) || width <= 0 || height <= 0) return null;
+export function islandsAtSheetPoint(models, x, y, width, height) {
+  if (![x, y, width, height].every(finite) || width <= 0 || height <= 0) return [];
+  const hits = [];
   for (const model of models) {
     const top = Boolean(model.originTop);
     for (const island of model.islands) {
@@ -545,9 +551,129 @@ export function islandAtSheetPoint(models, x, y, width, height) {
         if (!(Math.abs(denominator) > EPSILON)) continue;
         const a = ((v1 - v2) * (u - u2) + (u2 - u1) * (v - v2)) / denominator;
         const b = ((v2 - v0) * (u - u2) + (u0 - u2) * (v - v2)) / denominator;
-        return { mesh: model.key, island: island.index, face: triangle.face, bary: [a, b, 1 - a - b] };
+        hits.push({ mesh: model.key, island: island.index, face: triangle.face, bary: [a, b, 1 - a - b] });
+        break;
       }
     }
   }
-  return null;
+  return hits;
+}
+
+export function islandAtSheetPoint(models, x, y, width, height) {
+  return islandsAtSheetPoint(models, x, y, width, height)[0] || null;
+}
+
+const EDGE_QUANTIZE = 1e5;
+
+/**
+ * Returns boundary line segments of an island in normalized [0, 1] sheet coordinates
+ * as a flat Float32Array [x0, y0, x1, y1, ...]. Boundary edges are those belonging
+ * to a single triangle in quantized UV space (falling back to all unique edges if a
+ * closed wrapped island has no single-use boundary edges).
+ */
+export function islandBoundarySegments(model, islandIndex) {
+  const island = model?.islands?.[islandIndex];
+  if (!island || !island.triangles.length) return new Float32Array(0);
+  const top = Boolean(model.originTop);
+  const tileU = island.tile[0];
+  const tileV = island.tile[1];
+  const counts = new Map();
+  const segments = new Map();
+
+  const addEdge = (x0, y0, x1, y1) => {
+    const qx0 = Math.round(x0 * EDGE_QUANTIZE);
+    const qy0 = Math.round(y0 * EDGE_QUANTIZE);
+    const qx1 = Math.round(x1 * EDGE_QUANTIZE);
+    const qy1 = Math.round(y1 * EDGE_QUANTIZE);
+    if (qx0 === qx1 && qy0 === qy1) return;
+    const swap = qx0 > qx1 || (qx0 === qx1 && qy0 > qy1);
+    const key = swap
+      ? `${qx1},${qy1}|${qx0},${qy0}`
+      : `${qx0},${qy0}|${qx1},${qy1}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+    if (!segments.has(key)) segments.set(key, [x0, y0, x1, y1]);
+  };
+
+  for (const member of island.triangles) {
+    const uvs = model.triangles[member].uvs;
+    const x0 = uvs[0] - tileU;
+    const y0 = sheetY(uvs[1] - tileV, top);
+    const x1 = uvs[2] - tileU;
+    const y1 = sheetY(uvs[3] - tileV, top);
+    const x2 = uvs[4] - tileU;
+    const y2 = sheetY(uvs[5] - tileV, top);
+    addEdge(x0, y0, x1, y1);
+    addEdge(x1, y1, x2, y2);
+    addEdge(x2, y2, x0, y0);
+  }
+
+  const boundary = [];
+  for (const [key, count] of counts) {
+    if (count === 1) boundary.push(segments.get(key));
+  }
+  const chosen = boundary.length ? boundary : [...segments.values()];
+  const out = new Float32Array(chosen.length * 4);
+  for (let i = 0; i < chosen.length; i += 1) {
+    const seg = chosen[i];
+    out[i * 4] = seg[0];
+    out[i * 4 + 1] = seg[1];
+    out[i * 4 + 2] = seg[2];
+    out[i * 4 + 3] = seg[3];
+  }
+  return out;
+}
+
+/**
+ * Builds a dilated binary coverage mask for a Part Fill item while clipping
+ * the bleed ring against neighbouring islands so closely packed UV panels
+ * never bleed into each other. The island's own core triangles are always
+ * preserved even if another island overlaps the same UVs (e.g. twin panels).
+ */
+export function buildFillMaskBuffer(models, meshKey, islandIndex, width, height, { bleed = 5, pad = 8 } = {}) {
+  const entry = (models || []).find((candidate) => candidate.key === meshKey);
+  if (!entry) return null;
+  const bounds = islandSheetBounds(entry, islandIndex, width, height, pad);
+  if (!bounds) return null;
+
+  const ownTris = islandSheetTriangles(entry, islandIndex, width, height, bounds.x, bounds.y);
+  const ownCore = rasterizeCoverageMask(ownTris, bounds.width, bounds.height);
+  const dilated = dilateMaskEuclidean(ownCore, bounds.width, bounds.height, bleed);
+
+  const neighborChunks = [];
+  let neighborFloats = 0;
+  const bx1 = bounds.x + bounds.width;
+  const by1 = bounds.y + bounds.height;
+  for (const otherModel of models || []) {
+    for (const otherIsland of otherModel.islands) {
+      if (otherModel === entry && otherIsland.index === islandIndex) continue;
+      const otherBounds = islandSheetBounds(otherModel, otherIsland.index, width, height, 0);
+      if (!otherBounds) continue;
+      if (
+        otherBounds.x >= bx1
+        || otherBounds.x + otherBounds.width <= bounds.x
+        || otherBounds.y >= by1
+        || otherBounds.y + otherBounds.height <= bounds.y
+      ) continue;
+      const tris = islandSheetTriangles(otherModel, otherIsland.index, width, height, bounds.x, bounds.y);
+      if (tris.length) {
+        neighborChunks.push(tris);
+        neighborFloats += tris.length;
+      }
+    }
+  }
+
+  if (!neighborFloats) return { mask: dilated, ...bounds };
+
+  const combined = new Float32Array(neighborFloats);
+  let offset = 0;
+  for (const chunk of neighborChunks) {
+    combined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const otherCore = rasterizeCoverageMask(combined, bounds.width, bounds.height);
+  const out = new Uint8Array(dilated.length);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = ownCore[i] || (dilated[i] && !otherCore[i]) ? 1 : 0;
+  }
+  return { mask: out, ...bounds };
 }
