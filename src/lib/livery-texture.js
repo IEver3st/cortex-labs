@@ -1,16 +1,33 @@
-/**
- * Livery textures as Cortex writes them into a vehicle's texture dictionary:
- * the user's image fitted to the size that dictionary keeps its liveries at,
- * with a mip chain, as DXT5. A DDS the user exported at exactly that size
- * goes in untouched, so their own compression choice (BC7, mip count) stands.
- * Pure, so it runs in Node tests and in the livery worker alike.
- */
-
 import { parseDDSHeader } from "./dds-decode.js";
-import { encodeDxt5, mipLevelSizes, writeDds } from "./dds-encode.js";
+import {
+  ddsLevelByteLength,
+  encodeDdsNative,
+  encodeDxt1,
+  encodeDxt5,
+  mipLevelSizes,
+  rgbaToBgra,
+  writeDds,
+} from "./dds-encode.js";
 
-// A user's DDS that already has the size a dictionary needs goes in as it is
-// when it is a format GTA texture dictionaries hold.
+export const LIVERY_COMPRESSION_FORMATS = ["BC7", "DXT5", "DXT1"];
+
+const VALID_LIVERY_FORMATS = new Set(["BC7", "DXT5", "DXT1", "BGRA"]);
+const DXGI_UNORM = { DXT1: 71, DXT3: 74, DXT5: 77, BC7: 98 };
+
+export function normalizeLiveryFormat(value, options = undefined) {
+  const upper = typeof value === "string" ? value.trim().toUpperCase() : "";
+  if (VALID_LIVERY_FORMATS.has(upper)) return upper;
+  if (typeof options === "string") {
+    const fallback = options.trim().toUpperCase();
+    if (VALID_LIVERY_FORMATS.has(fallback)) return fallback;
+  }
+  return options?.native ? "BC7" : "DXT5";
+}
+
+export function formatSupportsSmoothAlpha(format) {
+  return normalizeLiveryFormat(format) !== "DXT1";
+}
+
 function keepsAsIs(header) {
   if (["DXT1", "DXT3", "DXT5", "BC7", "BGRA"].includes(header.fmt)) return true;
   const masks = header.layout?.masks || [];
@@ -18,8 +35,6 @@ function keepsAsIs(header) {
     && masks[0] === 0x00ff0000 && masks[1] === 0x0000ff00 && masks[2] === 0x000000ff && masks[3] === 0xff000000;
 }
 
-// The header is checked only as far as its first level; a DDS going in as it
-// is must also hold every mip level it declares, or the bridge reads past its end.
 function holdsEveryLevel(bytes, header) {
   const count = Math.max(1, header.mipMapCount);
   const levels = mipLevelSizes(header.width, header.height, count);
@@ -29,7 +44,6 @@ function holdsEveryLevel(bytes, header) {
   return bytes.length >= length;
 }
 
-/** True when any texel is less than fully opaque. */
 export function hasTransparency(rgba) {
   for (let i = 3; i < rgba.length; i += 4) {
     if (rgba[i] !== 255) return true;
@@ -37,8 +51,35 @@ export function hasTransparency(rgba) {
   return false;
 }
 
-// Contributions of source samples to each output sample along one axis:
-// area coverage when shrinking, linear interpolation when growing.
+export function hasPartialTransparency(rgba) {
+  for (let i = 3; i < rgba.length; i += 4) {
+    const alpha = rgba[i];
+    if (alpha > 0 && alpha < 255) return true;
+  }
+  return false;
+}
+
+export function resolvedMipCount(width, height, count = 0) {
+  const full = mipLevelSizes(width, height, 32);
+  if (!full.length) return 0;
+  const blocks = full.filter((size) => Math.min(size.width, size.height) >= 4).length || 1;
+  return count > 0 ? Math.min(count, full.length) : blocks;
+}
+
+export function estimateDdsBytes(width, height, levels = 0, format = "DXT5") {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384) {
+    return 0;
+  }
+  const resolvedFormat = normalizeLiveryFormat(format);
+  const count = resolvedMipCount(width, height, levels);
+  const sizes = mipLevelSizes(width, height, count);
+  let total = 0;
+  for (const size of sizes) {
+    total += ddsLevelByteLength(resolvedFormat, size.width, size.height);
+  }
+  return total;
+}
+
 function axisWeights(source, target) {
   const weights = [];
   if (target <= source) {
@@ -66,15 +107,16 @@ function axisWeights(source, target) {
   return weights;
 }
 
-// One separable pass on alpha-weighted colour (premultiplied in float), so
-// the colour hidden under clear texels never bleeds into visible edges.
 function resamplePass(src, width, height, weights, horizontal) {
   const outW = horizontal ? weights.length : width;
   const outH = horizontal ? height : weights.length;
   const out = new Float32Array(outW * outH * 4);
   for (let y = 0; y < outH; y += 1) {
     for (let x = 0; x < outW; x += 1) {
-      let r = 0, g = 0, b = 0, a = 0;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
       for (const [s, w] of weights[horizontal ? x : y]) {
         const i = horizontal ? (y * width + s) * 4 : (s * width + x) * 4;
         r += src[i] * w;
@@ -117,7 +159,6 @@ function unpremultiplied(values) {
   return out;
 }
 
-/** `rgba` (width x height) resampled to `toWidth` x `toHeight`. */
 export function resizeRgba(rgba, width, height, toWidth, toHeight) {
   if (rgba?.length !== width * height * 4) throw new Error(`Expected ${width}x${height} RGBA pixels.`);
   if (width === toWidth && height === toHeight) return rgba;
@@ -125,15 +166,8 @@ export function resizeRgba(rgba, width, height, toWidth, toHeight) {
   return unpremultiplied(resamplePass(horizontal, toWidth, height, axisWeights(height, toHeight), false));
 }
 
-/**
- * The levels of a mip chain, each a 2x2 alpha-weighted average of the last:
- * `count` of them when given, else down to the last level at least 4 texels
- * on its shorter side (one compressed block), as GTA's own textures stop.
- */
 export function buildMipChain(rgba, width, height, count = 0) {
-  const full = mipLevelSizes(width, height, 32);
-  const blocks = full.filter((size) => Math.min(size.width, size.height) >= 4).length || 1;
-  const sizes = full.slice(0, count > 0 ? Math.min(count, full.length) : blocks);
+  const sizes = mipLevelSizes(width, height, resolvedMipCount(width, height, count));
   const levels = [{ width, height, data: rgba }];
   for (let index = 1; index < sizes.length; index += 1) {
     const previous = levels[index - 1];
@@ -142,7 +176,10 @@ export function buildMipChain(rgba, width, height, count = 0) {
     const src = previous.data;
     for (let y = 0; y < h; y += 1) {
       for (let x = 0; x < w; x += 1) {
-        let r = 0, g = 0, b = 0, a = 0;
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
         for (let dy = 0; dy < 2; dy += 1) {
           const sy = Math.min(previous.height - 1, y * 2 + dy);
           for (let dx = 0; dx < 2; dx += 1) {
@@ -168,37 +205,132 @@ export function buildMipChain(rgba, width, height, count = 0) {
   return levels;
 }
 
-/**
- * The DDS bytes for one dictionary's copy of a livery. `source` is
- * `{ width, height, rgba }` (top row first) and may carry `dds`, the user's
- * own DDS file, used as it is when it already has the target size. `levels`
- * is the mip count to write (the count the replaced texture had); without it
- * the chain stops at 4x4.
- * Returns `{ bytes, width, height, format, levels, passthrough }`.
- */
-export function buildLiveryTexture(source, { width, height, levels = 0 }) {
+export function prepareLiveryRgba(source, { width, height, levels = 0, format, forceReencode = false }) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 4 || height < 4 || width > 8192 || height > 8192) {
     throw new Error(`Cannot write a ${width}x${height} livery.`);
   }
-  if (source?.dds) {
+  const mipCount = resolvedMipCount(width, height, levels);
+  const resolvedFormat = normalizeLiveryFormat(format);
+  if (source?.dds && !forceReencode) {
     const header = parseDDSHeader(source.dds);
-    if (header && header.width === width && header.height === height && keepsAsIs(header) && holdsEveryLevel(source.dds, header)) {
-      return { bytes: source.dds, width, height, format: header.fmt === "MASKED" ? "BGRA" : header.fmt, levels: header.mipMapCount, passthrough: true };
+    const storedFormat = header?.fmt === "MASKED" ? "BGRA" : header?.fmt;
+    const matches = !format || (storedFormat === resolvedFormat && header.mipMapCount === mipCount);
+    if (matches && header && header.width === width && header.height === height && keepsAsIs(header) && holdsEveryLevel(source.dds, header)) {
+      let bytes = source.dds;
+      if (format && header.srgb && DXGI_UNORM[storedFormat]) {
+        bytes = new Uint8Array(source.dds);
+        new DataView(bytes.buffer).setUint32(128, DXGI_UNORM[storedFormat], true);
+      }
+      return {
+        passthrough: true,
+        bytes,
+        width,
+        height,
+        format: storedFormat,
+        levels: header.mipMapCount,
+        mipCount: header.mipMapCount,
+        rgba: null,
+        hasPartialTransparency: false,
+      };
     }
   }
   if (!source?.rgba) throw new Error("The livery image has no pixels to write.");
   const fitted = resizeRgba(source.rgba, source.width, source.height, width, height);
-  const chain = buildMipChain(fitted, width, height, levels);
-  const bytes = writeDds({
-    format: "DXT5",
+  return {
+    passthrough: false,
+    bytes: null,
     width,
     height,
-    levels: chain.map((level) => encodeDxt5(level.data, level.width, level.height)),
-  });
-  return { bytes, width, height, format: "DXT5", levels: chain.length, passthrough: false };
+    format: resolvedFormat,
+    levels: mipCount,
+    mipCount,
+    rgba: fitted,
+    hasPartialTransparency: hasPartialTransparency(fitted),
+  };
 }
 
-/** A small preview of `rgba`, `size` pixels on its longer side, as RGBA. */
+export function buildLiveryTexture(source, { width, height, levels = 0, format, forceReencode = false }) {
+  const prepared = prepareLiveryRgba(source, { width, height, levels, format, forceReencode });
+  if (prepared.passthrough) {
+    return {
+      bytes: prepared.bytes,
+      width: prepared.width,
+      height: prepared.height,
+      format: prepared.format,
+      levels: prepared.levels,
+      passthrough: true,
+    };
+  }
+  if (prepared.format === "BC7") throw new Error("BC7 encoding requires the desktop app. Choose DXT5 or DXT1 to continue.");
+  const jsFormat = prepared.format;
+  const chain = buildMipChain(prepared.rgba, width, height, prepared.mipCount);
+  const encoded = chain.map((level) => {
+    if (jsFormat === "DXT1") return encodeDxt1(level.data, level.width, level.height);
+    if (jsFormat === "BGRA") return rgbaToBgra(level.data);
+    return encodeDxt5(level.data, level.width, level.height);
+  });
+  const bytes = writeDds({
+    format: jsFormat,
+    width,
+    height,
+    levels: encoded,
+  });
+  return { bytes, width, height, format: jsFormat, levels: chain.length, passthrough: false };
+}
+
+export async function encodePreparedLiveryTarget(prepared, { invoke = null, fallbackEncode = null } = {}) {
+  if (prepared.passthrough) {
+    return {
+      bytes: prepared.bytes,
+      width: prepared.width,
+      height: prepared.height,
+      format: prepared.format,
+      levels: prepared.levels,
+      passthrough: true,
+    };
+  }
+  if (typeof invoke === "function") {
+    try {
+      const bytes = await encodeDdsNative({
+        invoke,
+        format: prepared.format,
+        width: prepared.width,
+        height: prepared.height,
+        mipCount: prepared.mipCount,
+        rgba: prepared.rgba,
+      });
+      const header = parseDDSHeader(bytes);
+      const format = header?.fmt === "MASKED" ? "BGRA" : header?.fmt;
+      if (!header || format !== prepared.format || header.width !== prepared.width || header.height !== prepared.height
+        || header.mipMapCount !== prepared.mipCount || !holdsEveryLevel(bytes, header)) {
+        throw new Error("Native DDS output does not match the requested format, dimensions or mip count.");
+      }
+      return {
+        bytes,
+        width: header.width,
+        height: header.height,
+        format,
+        levels: header.mipMapCount,
+        passthrough: false,
+      };
+    } catch (error) {
+      if (prepared.format === "BC7") throw new Error(`BC7 encoding failed. ${error?.message || error}`);
+      if (typeof fallbackEncode === "function") return fallbackEncode(prepared, error);
+    }
+  }
+  if (typeof fallbackEncode === "function") return fallbackEncode(prepared, null);
+  return buildLiveryTexture(
+    { width: prepared.width, height: prepared.height, rgba: prepared.rgba },
+    {
+      width: prepared.width,
+      height: prepared.height,
+      levels: prepared.mipCount,
+      format: prepared.format,
+      forceReencode: true,
+    },
+  );
+}
+
 export function thumbnailRgba(rgba, width, height, size = 96) {
   const scale = Math.min(1, size / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));

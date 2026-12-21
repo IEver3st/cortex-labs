@@ -16,6 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 
 mod child_job;
 mod clothing_write;
+mod dds_encode;
 mod els_scope;
 mod engine_sounds;
 mod fivem_kvs;
@@ -4577,6 +4578,7 @@ pub fn run() {
             open_model_meta_file,
             rename_model_stream_files,
             write_lens_textures,
+            dds_encode::encode_dds,
             livery_dictionaries,
             livery_write_begin,
             livery_write_stage,

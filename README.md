@@ -81,6 +81,8 @@ Livery work is iterative, but repeated in-game testing turns small visual decisi
 
 Load a supported model and texture, then keep Cortex Studio open beside Photoshop, paint.net, or another editor. Native file watching detects saves and refreshes the material in the viewer, preserving the rapid edit-preview loop.
 
+In **Vehicle → Liveries**, **Write liveries** defaults to BC7. If the vehicle has paired texture dictionaries, Studio writes each staged livery at 4096 × 4096 in the high-resolution file and 1024 × 1024 in the base file. Choose **Keep existing files and sizes** to follow the vehicle's current layout, or select DXT5 or DXT1 under **Compression**. Review each destination before confirming. Only edit vehicles you have permission to change.
+
 Viewer controls include:
 
 - orbit and free-flight camera movement;
@@ -99,6 +101,8 @@ Multi-drawable `.ydd` dictionaries can export one template per drawable so unrel
 ### PSD variant workflow
 
 Open layered Photoshop documents without flattening the creative structure. Cortex Studio preserves layer groups and visibility while you create named variants such as patrol, supervisor, high-visibility, or stealth editions.
+
+Variant Builder and the layered PSD preview share a compositor for shape fills and strokes, layer styles, clipping and masks. To check a missing outline, compare the layered preview with a flat PNG exported from Photoshop on the same material target.
 
 Variants can be previewed on the model and exported together as high-resolution PNG files.
 

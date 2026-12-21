@@ -2,6 +2,7 @@ import * as THREE from "three";
 import {
   MIP_DECODE_THRESHOLD,
   decodeDDSLevels,
+  describeDdsPixelFormat,
   parseDDSHeader,
   readCompressedMipmaps,
   shouldDecodeMipChain,
@@ -53,17 +54,18 @@ function applyCommonSettings(texture) {
   return texture;
 }
 
-function createCompressedTexture(buffer, header, format) {
-  const mipmaps = readCompressedMipmaps(buffer, header);
+function createCompressedTexture(mipmaps, width, height, format, flipY) {
   if (!mipmaps.length) return null;
-  const texture = new THREE.CompressedTexture(mipmaps, header.width, header.height, format);
+  const texture = new THREE.CompressedTexture(mipmaps, width, height, format);
   applyCommonSettings(texture);
   texture.generateMipmaps = false;
   texture.minFilter = mipmaps.length > 1 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
   // Compressed blocks cannot be row-flipped like the decoded path, so the
   // vertical flip is applied through the per-texture UV transform instead.
-  texture.repeat.set(1, -1);
-  texture.offset.set(0, 1);
+  if (flipY) {
+    texture.repeat.set(1, -1);
+    texture.offset.set(0, 1);
+  }
   texture.userData.ddsCompressed = true;
   return texture;
 }
@@ -88,7 +90,23 @@ function tryCompressed(buffer, header, options) {
   if (!options?.renderer) return null;
   const format = selectCompressedFormat(header.fmt, getCompressedTextureSupport(options.renderer));
   if (!format) return null;
-  return createCompressedTexture(buffer, header, format);
+  return createCompressedTexture(readCompressedMipmaps(buffer, header), header.width, header.height, format, options.flipY !== false);
+}
+
+export async function loadDdsTexture(buffer, renderer, flipY = true) {
+  const header = parseDDSHeader(buffer, { allowGpuOnly: true });
+  if (!header) throw new Error("Unsupported or incomplete DDS texture (" + describeDdsPixelFormat(buffer) + ").");
+  const gpuFormat = {
+    ETC1: THREE.RGB_ETC1_Format,
+    BC6H_UF16: THREE.RGB_BPTC_UNSIGNED_Format,
+    BC6H_SF16: THREE.RGB_BPTC_SIGNED_Format,
+  }[header.fmt];
+  if (gpuFormat) {
+    const extension = header.fmt === "ETC1" ? "WEBGL_compressed_texture_etc" : BPTC_EXTENSION;
+    if (!renderer?.extensions?.has?.(extension)) throw new Error("GPU does not support DDS " + header.fmt + ".");
+    return createCompressedTexture(readCompressedMipmaps(buffer, header), header.width, header.height, gpuFormat, flipY);
+  }
+  return decodeDdsTexture(buffer, header, { renderer, flipY });
 }
 
 function logHeader(header, options, mode) {
@@ -140,8 +158,10 @@ function getDdsWorkerPool() {
  */
 export async function parseDDSAsync(buffer, options = {}) {
   const header = parseDDSHeader(buffer);
-  if (!header) return null;
+  return header ? decodeDdsTexture(buffer, header, options) : null;
+}
 
+async function decodeDdsTexture(buffer, header, options) {
   const compressed = tryCompressed(buffer, header, options);
   if (compressed) {
     logHeader(header, options, "gpu-compressed");

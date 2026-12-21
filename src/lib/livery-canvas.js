@@ -1,4 +1,4 @@
-import { defaultLiveryPattern, fileNameOf, liverySlots, parseLiveryPattern, planLiveryWrite } from "./livery-set.js";
+import { defaultLiveryPattern, fileNameOf, liverySlots, parseLiveryPattern, planVehicleLiveryWrite } from "./livery-set.js";
 import { normalizeShapeParams, PATTERN_KINDS, SHAPE_DEFAULTS, SHAPE_KINDS } from "./livery-canvas-shapes.js";
 import { clampSkew } from "./livery-canvas-transform.js";
 import { resolveManifestAssetPath, selectNativeMaterialBindings } from "./native-material-plan.js";
@@ -474,12 +474,13 @@ export function planCanvasSlotWrite({ modelPath = "", dictionaries = [], signPre
   if (!sheet?.width || !sheet?.height) return { blocked: "The canvas has no size yet.", plan: null, items };
   const { pattern, slots } = canvasLiverySlots({ dictionaries, signPrefix, modelPath });
   if (!items.length) return { blocked: "Choose the livery to replace.", plan: null, items };
-  if (!slots.some((slot) => slot.number === number)) {
+  const slot = slots.find((entry) => entry.number === number);
+  if (!slot) {
     return { blocked: `Livery ${number} isn't in ${fileNameOf(modelPath) || "the vehicle"}'s own dictionaries. Canvas only replaces a livery the vehicle already has; add new ones in the list above.`, plan: null, items };
   }
-  const plan = planLiveryWrite({
+  const plan = planVehicleLiveryWrite({
     modelPath,
-    dictionaries,
+    dictionaries: slot.existing.map((entry) => entry.dictionary),
     pattern,
     items,
     removed: [],

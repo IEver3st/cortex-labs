@@ -24,6 +24,7 @@ import {
   renderGradientRgba,
   renderLayerEffects,
   renderPatternRgba,
+  unitsToPixels,
 } from "./psd-effects.js";
 
 export { inspectPsdHeader };
@@ -119,7 +120,7 @@ export function psdTreeNeedsPatterns(layers, { includeHidden = false } = {}) {
   if (!Array.isArray(layers)) return false;
   for (const layer of layers) {
     if (!layer || (!includeHidden && layer.hidden)) continue;
-    if (layer.vectorFill?.type === "pattern") return true;
+    if (layer.vectorFill?.type === "pattern" || layer.vectorStroke?.content?.type === "pattern") return true;
     const fx = layer.effects;
     if (fx && !fx.disabled) {
       const pos = Array.isArray(fx.patternOverlay)
@@ -489,8 +490,8 @@ function rasterizePolygonScanline(poly, rectX, rectY, rectW, rectH, fillRule) {
     const rowOff = y * rectW;
     if (evenOdd) {
       for (let i = 0; i + 1 < hits.length; i += 2) {
-        const sx = Math.max(0, Math.floor(hits[i].x - rectX));
-        const ex = Math.min(rectW, Math.ceil(hits[i + 1].x - rectX));
+        const sx = Math.max(0, Math.ceil(hits[i].x - rectX - 0.5));
+        const ex = Math.min(rectW, Math.ceil(hits[i + 1].x - rectX - 0.5));
         for (let x = sx; x < ex; x += 1) plane[rowOff + x] = 255;
       }
     } else {
@@ -498,14 +499,29 @@ function rasterizePolygonScanline(poly, rectX, rectY, rectW, rectH, fillRule) {
       for (let i = 0; i + 1 < hits.length; i += 1) {
         winding += hits[i].dir;
         if (winding !== 0) {
-          const sx = Math.max(0, Math.floor(hits[i].x - rectX));
-          const ex = Math.min(rectW, Math.ceil(hits[i + 1].x - rectX));
+          const sx = Math.max(0, Math.ceil(hits[i].x - rectX - 0.5));
+          const ex = Math.min(rectW, Math.ceil(hits[i + 1].x - rectX - 0.5));
           for (let x = sx; x < ex; x += 1) plane[rowOff + x] = 255;
         }
       }
     }
   }
   return plane;
+}
+
+function traceVectorPath(ctx, path, rectX, rectY) {
+  const knots = path.knots;
+  if (!Array.isArray(knots) || knots.length < 2) return false;
+  ctx.beginPath();
+  ctx.moveTo(knots[0].points[2] - rectX, knots[0].points[3] - rectY);
+  const segCount = path.open ? knots.length - 1 : knots.length;
+  for (let i = 0; i < segCount; i += 1) {
+    const a = knots[i].points;
+    const b = knots[(i + 1) % knots.length].points;
+    ctx.bezierCurveTo(a[4] - rectX, a[5] - rectY, b[0] - rectX, b[1] - rectY, b[2] - rectX, b[3] - rectY);
+  }
+  if (!path.open) ctx.closePath();
+  return true;
 }
 
 function rasterizeVectorMaskPlane(vectorMask, rectX, rectY, rectW, rectH, pool) {
@@ -516,28 +532,13 @@ function rasterizeVectorMaskPlane(vectorMask, rectX, rectY, rectW, rectH, pool) 
   const out = new Uint8Array(n);
   if (vectorMask.fillStartsWithAllPixels) out.fill(255);
 
-  const tracePath = (ctx, path) => {
-    const knots = path.knots;
-    if (!Array.isArray(knots) || knots.length < 2) return false;
-    ctx.beginPath();
-    ctx.moveTo(knots[0].points[2] - rectX, knots[0].points[3] - rectY);
-    const segCount = path.open ? knots.length - 1 : knots.length;
-    for (let i = 0; i < segCount; i += 1) {
-      const a = knots[i].points;
-      const b = knots[(i + 1) % knots.length].points;
-      ctx.bezierCurveTo(a[4] - rectX, a[5] - rectY, b[0] - rectX, b[1] - rectY, b[2] - rectX, b[3] - rectY);
-    }
-    if (!path.open) ctx.closePath();
-    return true;
-  };
-
   for (const path of vectorMask.paths) {
     let sub = null;
     if (pool) {
       const buf = pool.acquire(rectW, rectH);
       if (buf) {
         try {
-          if (tracePath(buf.ctx, path)) {
+          if (traceVectorPath(buf.ctx, path, rectX, rectY)) {
             buf.ctx.fillStyle = "#fff";
             buf.ctx.fill(path.fillRule === "even-odd" ? "evenodd" : "nonzero");
             const img = buf.ctx.getImageData(0, 0, rectW, rectH).data;
@@ -572,6 +573,90 @@ function rasterizeVectorMaskPlane(vectorMask, rectX, rectY, rectW, rectH, pool) 
 
   if (vectorMask.invert) {
     for (let i = 0; i < n; i += 1) out[i] = 255 - out[i];
+  }
+  return out;
+}
+
+function vectorStrokeWidth(layer, ppi) {
+  const stroke = layer.vectorStroke;
+  if (!stroke?.strokeEnabled || stroke.opacity === 0 || layer.vectorMask?.disable || !layer.vectorMask?.paths?.length) return 0;
+  return Math.max(0, unitsToPixels(stroke.lineWidth, ppi));
+}
+
+function independentMasks(layer) {
+  return {
+    mask: layer.mask?.fromVectorData ? null : layer.mask,
+    realMask: layer.realMask?.fromVectorData ? null : layer.realMask,
+  };
+}
+
+function rasterizeStrokeSegments(path, diameter, rectX, rectY, w, h) {
+  const pixels = new Uint8Array(w * h);
+  const poly = flattenBezierSubpath(path.knots, path.open);
+  const radius = diameter / 2;
+  for (let i = 1; i < poly.length; i += 1) {
+    const [ax, ay] = poly[i - 1];
+    const [bx, by] = poly[i];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const length2 = dx * dx + dy * dy;
+    if (!length2) continue;
+    const left = Math.max(0, Math.floor(Math.min(ax, bx) - radius - rectX));
+    const top = Math.max(0, Math.floor(Math.min(ay, by) - radius - rectY));
+    const right = Math.min(w, Math.ceil(Math.max(ax, bx) + radius - rectX));
+    const bottom = Math.min(h, Math.ceil(Math.max(ay, by) + radius - rectY));
+    for (let y = top; y < bottom; y += 1) {
+      for (let x = left; x < right; x += 1) {
+        const u = rectX + x + 0.5 - ax;
+        const v = rectY + y + 0.5 - ay;
+        const t = clamp01((u * dx + v * dy) / length2);
+        const coverage = clamp01(radius + 0.5 - Math.hypot(u - t * dx, v - t * dy));
+        pixels[y * w + x] = Math.max(pixels[y * w + x], clamp255(coverage * 255));
+      }
+    }
+  }
+  return pixels;
+}
+
+function rasterizeVectorStroke(layer, width, mask, rectX, rectY, w, h, pool, ppi, warnings) {
+  const stroke = layer.vectorStroke;
+  const alignment = stroke.lineAlignment || "center";
+  const out = new Uint8Array(w * h);
+  const buf = pool?.acquire(w, h);
+  const ctx = buf?.ctx;
+  const dash = (stroke.lineDashSet || []).map((unit) => Math.max(0, unitsToPixels(unit, ppi)));
+  if (ctx) ctx.save();
+  else warnings?.push("Vector stroke joins and dashes are approximated without a canvas");
+  try {
+    for (const path of layer.vectorMask.paths) {
+      const centered = path.open || alignment === "center";
+      const diameter = centered ? width : width * 2;
+      let pixels;
+      if (ctx) {
+        ctx.clearRect(0, 0, w, h);
+        if (!traceVectorPath(ctx, path, rectX, rectY)) continue;
+        ctx.lineWidth = diameter;
+        ctx.lineCap = stroke.lineCapType || "butt";
+        ctx.lineJoin = stroke.lineJoinType || "miter";
+        ctx.miterLimit = stroke.miterLimit || 10;
+        ctx.setLineDash(dash);
+        ctx.lineDashOffset = unitsToPixels(stroke.lineDashOffset, ppi);
+        ctx.stroke();
+        pixels = ctx.getImageData(0, 0, w, h).data;
+      } else {
+        pixels = rasterizeStrokeSegments(path, diameter, rectX, rectY, w, h);
+      }
+      for (let p = 0; p < out.length; p += 1) {
+        const alpha = ctx ? pixels[p * 4 + 3] : pixels[p];
+        const clip = centered ? 255 : alignment === "inside" ? mask[p] : 255 - mask[p];
+        out[p] = Math.max(out[p], clamp255(alpha * clip / 255));
+      }
+    }
+  } finally {
+    if (ctx) {
+      ctx.restore();
+      pool.release(buf);
+    }
   }
   return out;
 }
@@ -672,7 +757,7 @@ function computeFillBounds(layer, docW, docH) {
   const { m1, m2, hasVectorMask } = getLayerActiveMasks(layer);
   // If an active mask has defaultColor === 0, the fill cannot be visible outside its rect.
   for (const m of [m1, m2]) {
-    if (m && m.defaultColor === 0 && m.width > 0 && m.height > 0) {
+    if (m && m.defaultColor === 0 && m.density === 1 && m.width > 0 && m.height > 0) {
       const featherPad = Math.ceil(m.feather * 3);
       const l = Math.max(0, m.left - featherPad);
       const t = Math.max(0, m.top - featherPad);
@@ -688,8 +773,7 @@ function computeFillBounds(layer, docW, docH) {
   return { left: 0, top: 0, width: docW, height: docH };
 }
 
-function renderVectorFillInRect(layer, rectX, rectY, rectW, rectH, docW, docH, patterns, warnings) {
-  const fill = layer?.vectorFill;
+function renderVectorFillInRect(layer, rectX, rectY, rectW, rectH, docW, docH, patterns, warnings, fill = layer.vectorFill) {
   if (!fill || rectW <= 0 || rectH <= 0) return null;
 
   if (fill.type === "color") {
@@ -785,6 +869,8 @@ function hasBlendModeChildren(layers) {
   for (const child of layers) {
     if (!child || child.hidden) continue;
     if (child.adjustment) return true;
+    const strokes = child.effects?.stroke;
+    if (strokes && [strokes].flat().some((stroke) => stroke?.blendMode && stroke.blendMode !== "normal")) return true;
     const mode = String(child.blendMode || "normal").toLowerCase();
     if (mode !== "normal" && mode !== "pass through") return true;
     if (child.children?.length && hasBlendModeChildren(child.children)) return true;
@@ -857,20 +943,26 @@ export function compositePsdLayersToImageData(
       if (boxW <= 0 || boxH <= 0) return null;
 
       const rgba = placeRgbaIntoBox(direct.data, rawLeft, rawTop, direct.width, direct.height, boxLeft, boxTop, boxW, boxH);
-      const maskPlane = sampleCombinedMaskPlane(layer, boxLeft, boxTop, boxW, boxH, pool);
+      const masks = vectorStrokeWidth(layer, resolvedPpi) ? independentMasks(layer) : layer;
+      const maskPlane = sampleCombinedMaskPlane(masks, boxLeft, boxTop, boxW, boxH, pool);
       applyMaskPlaneToRgba(rgba, maskPlane);
       const shapeAlpha = extractAlphaPlane(rgba);
-      const shapeBounds = {
-        left: Math.max(boxLeft, rawLeft),
-        top: Math.max(boxTop, rawTop),
-        width: Math.max(1, Math.min(boxRight, rawRight) - Math.max(boxLeft, rawLeft)),
-        height: Math.max(1, Math.min(boxBottom, rawBottom) - Math.max(boxTop, rawTop)),
-      };
-      return { rgba, shapeAlpha, boxLeft, boxTop, boxW, boxH, shapeBounds };
+      const shapeBounds = { left: rawLeft, top: rawTop, width: direct.width, height: direct.height };
+      return { rgba, shapeAlpha, boxLeft, boxTop, boxW, boxH, shapeBounds, sourceBounds: direct };
     }
 
-    if (layer.vectorFill) {
-      const fb = computeFillBounds(layer, docW, docH);
+    const lineWidth = vectorStrokeWidth(layer, resolvedPpi);
+    const fillEnabled = layer.vectorFill && layer.vectorStroke?.fillEnabled !== false;
+    if (fillEnabled || lineWidth) {
+      const stroke = layer.vectorStroke;
+      const fb = lineWidth ? computeVectorMaskBounds(layer.vectorMask, docW, docH) : computeFillBounds(layer, docW, docH);
+      if (lineWidth) {
+        const hasOpen = layer.vectorMask.paths.some((path) => path.open);
+        const outset = stroke.lineAlignment === "outside" ? lineWidth
+          : stroke.lineAlignment === "inside" && !hasOpen ? 0 : lineWidth / 2;
+        const miter = stroke.lineJoinType === "miter" ? Math.max(1, stroke.miterLimit || 10) : 1;
+        pad += Math.ceil(outset * Math.max(1.42, miter));
+      }
       const boxLeft = forceBox ? forceBox.left : Math.max(0, fb.left - pad);
       const boxTop = forceBox ? forceBox.top : Math.max(0, fb.top - pad);
       const boxRight = forceBox ? forceBox.left + forceBox.width : Math.min(docW, fb.left + fb.width + pad);
@@ -879,12 +971,30 @@ export function compositePsdLayersToImageData(
       const boxH = boxBottom - boxTop;
       if (boxW <= 0 || boxH <= 0) return null;
 
-      const rgba = renderVectorFillInRect(layer, boxLeft, boxTop, boxW, boxH, docW, docH, patterns, warnings);
-      if (!rgba) return null;
-      const maskPlane = sampleCombinedMaskPlane(layer, boxLeft, boxTop, boxW, boxH, pool);
-      applyMaskPlaneToRgba(rgba, maskPlane);
+      const fill = (content) => renderVectorFillInRect(layer, boxLeft, boxTop, boxW, boxH, docW, docH, patterns, warnings, content);
+      let rgba = fillEnabled ? fill(layer.vectorFill) : null;
+      if (!lineWidth && !rgba) return null;
+      if (lineWidth) {
+        const mask = rasterizeVectorMaskPlane(layer.vectorMask, boxLeft, boxTop, boxW, boxH, pool);
+        if (rgba) applyMaskPlaneToRgba(rgba, mask);
+        else rgba = new Uint8ClampedArray(boxW * boxH * 4);
+        const line = stroke.content && fill(stroke.content);
+        if (line) {
+          const coverage = rasterizeVectorStroke(layer, lineWidth, mask, boxLeft, boxTop, boxW, boxH, pool, resolvedPpi, warnings);
+          applyMaskPlaneToRgba(line, coverage);
+          blendRgbaBuffers(rgba, boxW, boxH, line, 0, 0, boxW, boxH, {
+            opacity: stroke.opacity ?? 1,
+            blendMode: stroke.blendMode || "normal",
+          });
+        } else {
+          warnings?.push("Missing or unsupported vector stroke content");
+        }
+      }
+      const masks = lineWidth ? independentMasks(layer) : layer;
+      applyMaskPlaneToRgba(rgba, sampleCombinedMaskPlane(masks, boxLeft, boxTop, boxW, boxH, pool));
       const shapeAlpha = extractAlphaPlane(rgba);
-      return { rgba, shapeAlpha, boxLeft, boxTop, boxW, boxH, shapeBounds: fb };
+      const shapeBounds = lineWidth ? measureNonZeroBounds(shapeAlpha, boxLeft, boxTop, boxW, boxH) : fb;
+      return { rgba, shapeAlpha, boxLeft, boxTop, boxW, boxH, shapeBounds, sourceBounds: shapeBounds };
     }
 
     return null;
@@ -993,6 +1103,7 @@ export function compositePsdLayersToImageData(
       const base = renderBaseContentInBox(layer, 0);
       if (!base) return;
       const fxResult = renderLayerEffects({
+        readBackdrop: target.readRect,
         interiorRgba: base.rgba,
         shapeAlpha: base.shapeAlpha,
         boxLeft: base.boxLeft,
@@ -1043,7 +1154,7 @@ export function compositePsdLayersToImageData(
     }
 
     // Fast path for unmasked solid-color fill layer with no effects.
-    if (!effectsActive && !masks.any && !layer.imageData && !layer.canvas && layer.vectorFill?.type === "color") {
+    if (!effectsActive && !masks.any && !layer.imageData && !layer.canvas && !layer.vectorStroke && layer.vectorFill?.type === "color") {
       const effectiveOp = opacity * fillOp;
       if (effectiveOp <= 0) return;
       const rgb = psdColorToRgb(layer.vectorFill.color);
@@ -1074,6 +1185,7 @@ export function compositePsdLayersToImageData(
     }
 
     const fxResult = renderLayerEffects({
+      readBackdrop: target.readRect,
       interiorRgba: base.rgba,
       shapeAlpha: base.shapeAlpha,
       boxLeft: base.boxLeft,
@@ -1081,6 +1193,7 @@ export function compositePsdLayersToImageData(
       boxWidth: base.boxW,
       boxHeight: base.boxH,
       shapeBounds: base.shapeBounds,
+      sourceBounds: base.sourceBounds,
       docWidth: docW,
       docHeight: docH,
       effects: layer.effects,
@@ -1111,7 +1224,10 @@ export function compositePsdLayersToImageData(
 
     const baseFillOp = normalizeOpacityValue(baseLayer.fillOpacity, divisor);
     const baseEffectsActive = hasActiveEffects(baseLayer.effects);
-    const pad = baseEffectsActive ? computeEffectsPadding(baseLayer.effects, resolvedPpi) : 0;
+    let pad = baseEffectsActive ? computeEffectsPadding(baseLayer.effects, resolvedPpi) : 0;
+    for (let j = i + 1; j <= clipEnd; j += 1) {
+      if (!layers[j]?.hidden) pad = Math.max(pad, computeEffectsPadding(layers[j]?.effects, resolvedPpi, true));
+    }
     const base = renderBaseContentInBox(baseLayer, pad);
     if (!base) return;
 
@@ -1165,6 +1281,7 @@ export function compositePsdLayersToImageData(
       let cEffectiveOp = cOp;
       if (cFxActive) {
         const cFx = renderLayerEffects({
+          readBackdrop: () => interior.slice(),
           interiorRgba: cBase.rgba,
           shapeAlpha: cBase.shapeAlpha,
           boxLeft,
@@ -1172,6 +1289,7 @@ export function compositePsdLayersToImageData(
           boxWidth: boxW,
           boxHeight: boxH,
           shapeBounds: cBase.shapeBounds,
+          sourceBounds: cBase.sourceBounds,
           docWidth: docW,
           docHeight: docH,
           effects: clipped.effects,
@@ -1254,6 +1372,7 @@ export function compositePsdLayersToImageData(
     }
 
     const fxResult = renderLayerEffects({
+      readBackdrop: target.readRect,
       interiorRgba: interior,
       shapeAlpha,
       boxLeft,
@@ -1261,6 +1380,7 @@ export function compositePsdLayersToImageData(
       boxWidth: boxW,
       boxHeight: boxH,
       shapeBounds,
+      sourceBounds: base.sourceBounds,
       docWidth: docW,
       docHeight: docH,
       effects: baseLayer.effects,

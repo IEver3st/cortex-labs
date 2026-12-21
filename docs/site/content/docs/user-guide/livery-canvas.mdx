@@ -63,7 +63,7 @@ Exports go to a new file you pick. Cortex refuses to save over the base or any i
 
 ## Replace a livery
 
-**Replace livery N…** flattens the canvas over the active **Backdrop** and writes it as livery N through the same check-and-confirm write as the liveries list, with a `.bak` beside each file. In **Clear** mode, transparency is kept in the written DXT5 texture so the vehicle's paint shows through in game. Canvas only replaces a livery the vehicle already has in its own texture dictionaries: it never adds or removes one, and it never touches the model.
+**Replace livery N…** flattens the canvas over the active **Backdrop** and replaces only the copies of livery N that already exist, with a `.bak` beside each changed file. When both copies exist, the default is BC7 at 4096 × 4096 in HI and 1024 × 1024 in LOW. Choose **Keep existing files and sizes** to preserve the original dimensions. In **Clear** mode, use BC7 or DXT5 to keep smooth transparency. Use the liveries list to add or remove a livery. Canvas leaves the model untouched.
 
 After a write, the canvas keeps drawing over the livery as it was before the write, so writing the same livery again doesn't stack the canvas on itself. The canvas also remembers which liveries it wrote. If it no longer has the earlier version (after a restart, or after you switch vehicles and come back), Flattened PNG and **Replace livery N…** refuse that livery as the base in **Livery** mode instead of drawing over a copy that already holds the canvas: choose the livery's own source file (PSD, PDN or PNG) as the base in the Livery step, or switch **Backdrop** to **Clear** or **Colour**. Closing the canvas forgets both.
 

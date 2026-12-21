@@ -1,22 +1,20 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
-import { DDSLoader } from "three/examples/jsm/loaders/DDSLoader";
-import { TGALoader } from "three/examples/jsm/loaders/TGALoader";
 import { DFFLoader } from "dff-loader";
 import { invoke } from "@tauri-apps/api/core";
 import { readFile, stat } from "@tauri-apps/plugin-fs";
 import { parseYftAsync } from "../lib/yft-loader";
 import { parseClmesh } from "../lib/clmesh.js";
 import { getBridgeParseIdentity, getLoadedModelCacheKey, getModelCacheKey, isBridgeCancelled, readBridgeWarnings, requestBridgeParse } from "../lib/model-load.js";
-import { UV_ORIGIN_TOP, applyVertexEmissiveDim, userTextureUvAttribute } from "../lib/clmesh-object.js";
+import { UV_ORIGIN_TOP, applyVertexEmissiveDim } from "../lib/clmesh-object.js";
 import { getModelExtras, loadVehicleModPart, summarizeParentTextures } from "../lib/vehicle-mod-parts.js";
 import { createPartSwapAnimator, enterDelay, prefersReducedMotion, SWAP_HANDOFF_MS } from "../lib/part-swap-animation.js";
-import { parseDDSAsync } from "../lib/dds";
+import { loadDdsTexture } from "../lib/dds";
 import {
   buildTextureFileFingerprint,
   createTextureCache,
-  getTextureCacheKey as buildTextureCacheKey,
+  getTextureCacheKey,
   isTextureCacheFresh,
 } from "../lib/texture-cache.js";
 import { buildModelTemplateMap, buildModelTemplateSets } from "../lib/template-map";
@@ -29,7 +27,11 @@ import {
   heightToFootprintRatio,
   maybeAutoFixYftUpAxis,
   setupLiveryShader,
-
+  applyTextureUVSet,
+  restoreBaseUVs,
+  isSecondaryPaintName,
+  scoreWindowTemplateName,
+  templateSignIndex,
   buildDrawableObject,
   hasRenderableMeshes,
   disposeObject,
@@ -41,6 +43,8 @@ import {
   disposeCageOverlay,
   loadTextureFromPath as loadTextureFromPathShared,
   loadBlobTexture,
+  parseTgaTexture,
+  configureUserTexture,
   disposeTexture,
   loadPsdTexture,
   loadPdnTexture,
@@ -181,7 +185,7 @@ const EXTERIOR_EXCLUDE_TOKENS = [
   "under",
   "undercarriage",
 ];
-// Shared across every mounted viewer; keyed by path+flip, see texture-cache.js.
+// Shared across every mounted viewer; keyed by path, flip and wrapping, see texture-cache.js.
 const textureCache = createTextureCache();
 const MODEL_CACHE_LIMIT = 4;
 const modelCache = new Map();
@@ -203,8 +207,6 @@ const MATERIAL_TYPE_PRESETS = {
   metal: { metalness: 0.82, transparency: 0, transmission: 0, depthWrite: true },
   glass: { metalness: 0.0, transparency: 0.62, transmission: 0.9, depthWrite: false },
 };
-const LIVERY_UV_MIN_CONFIDENCE = 0.55;
-const LIVERY_UV_FALLBACK_MARGIN = 0.2;
 const AUTO_TEXTURE_NEUTRAL_COLOR = new THREE.Color(0xffffff);
 const AUTO_TEXTURE_BLACK = new THREE.Color(0x000000);
 
@@ -223,14 +225,7 @@ function detectVehicleColorSlot(names, isGlass) {
 
   if (!raw) return null;
 
-  if (
-    /vehicle[_-]?paint[_-]?2/.test(raw) ||
-    /car[_-]?paint[_-]?2/.test(raw) ||
-    /carpaint2/.test(raw) ||
-    /secondary/.test(raw)
-  ) {
-    return "secondary";
-  }
+  if (isSecondaryPaintName(raw)) return "secondary";
 
   if (
     raw.includes("lightsemissive") ||
@@ -267,10 +262,6 @@ function detectVehicleColorSlot(names, isGlass) {
 
 // Body paint meshes that count as the exterior shell.
 const EXTERIOR_PAINT_SLOTS = new Set(["primary", "secondary", "pearlescent"]);
-
-function getTextureCacheKey(path, flipY) {
-  return buildTextureCacheKey(path, flipY);
-}
 
 function getCachedTexture(key) {
   return textureCache.get(key);
@@ -761,12 +752,8 @@ function ViewerComponent({
         texture.needsUpdate = true;
       } else {
         texture = new THREE.CanvasTexture(source);
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.flipY = true;
-        texture.wrapS = THREE.RepeatWrapping;
-        texture.wrapT = THREE.RepeatWrapping;
-        texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() || 1;
-        texture.needsUpdate = true;
+        const state = materialStateRef.current;
+        configureUserTexture(texture, rendererRef.current, state?.flipTextureY ?? true, state?.textureMode === "livery");
       }
     }
     if (previous && previous !== texture) {
@@ -884,6 +871,7 @@ function ViewerComponent({
     materialStateRef.current = {
       bodyColor: resolvedBodyColor,
       vehiclePaint: resolvedPaint,
+      flipTextureY,
       textureTarget,
       windowTextureTarget,
       liveryExteriorOnly,
@@ -904,6 +892,7 @@ function ViewerComponent({
   }, [
     resolvedBodyColor,
     resolvedPaint,
+    flipTextureY,
     textureTarget,
     windowTextureTarget,
     liveryExteriorOnly,
@@ -3866,6 +3855,13 @@ function ViewerComponent({
   }, [roofClip, modelVersion]);
 
   useEffect(() => {
+    const composite = compositeTextureRef.current;
+    const wrap = textureMode === "livery" ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    if (composite && (composite.wrapS !== wrap || composite.flipY !== flipTextureY)) {
+      composite.flipY = flipTextureY;
+      composite.wrapS = composite.wrapT = wrap;
+      composite.needsUpdate = true;
+    }
     if (!modelRef.current) return;
     modelRef.current.userData = modelRef.current.userData || {};
     modelRef.current.userData.materialConfig = materialStateRef.current.materialConfig || DEFAULT_MATERIAL_CONFIG;
@@ -3886,6 +3882,7 @@ function ViewerComponent({
   }, [
     resolvedBodyColor,
     resolvedPaint,
+    flipTextureY,
     textureTarget,
     windowTextureTarget,
     liveryExteriorOnly,
@@ -4060,14 +4057,9 @@ function ViewerComponent({
             img.onerror = reject;
             img.src = texturePath;
           });
-          const texture = new THREE.CanvasTexture(img);
-          texture.colorSpace = THREE.SRGBColorSpace;
-          texture.flipY = true;
-          texture.wrapS = THREE.RepeatWrapping;
-          texture.wrapT = THREE.RepeatWrapping;
-          texture.needsUpdate = true;
-          texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() || 1;
           if (cancelled) return;
+          const texture = new THREE.CanvasTexture(img);
+          configureUserTexture(texture, rendererRef.current, flipTextureY, textureMode === "livery");
           releaseTexture(textureRef.current);
           textureRef.current = texture;
           retainTexture(texture);
@@ -4096,7 +4088,7 @@ function ViewerComponent({
         return;
       }
 
-      const cacheKey = getTextureCacheKey(texturePath, flipTextureY);
+      const cacheKey = getTextureCacheKey(texturePath, flipTextureY, textureMode === "livery");
       const reloadingSameFile = lastTextureRequestRef.current === cacheKey;
       lastTextureRequestRef.current = cacheKey;
       const fileFingerprint = await readTextureFileFingerprint(texturePath);
@@ -4186,69 +4178,13 @@ function ViewerComponent({
         bytes.byteOffset + bytes.byteLength,
       );
 
-      const applyTextureSettings = (texture) => {
-        const isLiveryMode = materialStateRef.current?.textureMode === "livery";
-        texture.colorSpace = THREE.SRGBColorSpace;
-        if (!texture.isCompressedTexture && !texture.userData?.ddsDecoded && !texture.userData?.flipBaked) {
-          texture.flipY = flipTextureY;
-        }
-        texture.wrapS = isLiveryMode ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-        texture.wrapT = isLiveryMode ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-        texture.needsUpdate = true;
-        texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() || 1;
-        if (texture.isDataTexture) {
-          texture.magFilter = THREE.LinearFilter;
-          texture.minFilter = THREE.LinearMipmapLinearFilter;
-          if (!texture.mipmaps || texture.mipmaps.length === 0) {
-            texture.generateMipmaps = true;
-          }
-        }
-      };
-
       const loadNative = async () => {
         const mime = signature.mime || getTextureMimeType(extension) || "application/octet-stream";
         return loadBlobTexture(new Blob([bytes], { type: mime }), { flipY: flipTextureY, textureLoader });
       };
 
-      const loadDdsCustom = async () => {
-        const tex = await parseDDSAsync(buffer, { renderer: rendererRef.current });
-        if (!tex) throw new Error("Custom DDS parser returned null");
-        return tex;
-      };
-
-      const loadDdsFallback = async () => {
-        const loader = new DDSLoader();
-        if (typeof loader.parse === "function") {
-          return loader.parse(buffer, true);
-        }
-        const blob = new Blob([bytes], { type: "application/octet-stream" });
-        const url = URL.createObjectURL(blob);
-        try {
-          const texture = await new Promise((resolve, reject) => {
-            loader.load(url, resolve, undefined, reject);
-          });
-          return texture;
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      };
-
-      const loadTga = async () => {
-        const loader = new TGALoader();
-        if (typeof loader.parse === "function") {
-          return loader.parse(buffer);
-        }
-        const blob = new Blob([bytes], { type: "application/octet-stream" });
-        const url = URL.createObjectURL(blob);
-        try {
-          const texture = await new Promise((resolve, reject) => {
-            loader.load(url, resolve, undefined, reject);
-          });
-          return texture;
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      };
+      const loadDds = () => loadDdsTexture(buffer, rendererRef.current, flipTextureY);
+      const loadTga = () => parseTgaTexture(buffer, flipTextureY);
 
       const loadPsd = async () => loadPsdTexture(bytes);
 
@@ -4305,7 +4241,7 @@ function ViewerComponent({
       const isPdfCompatibleAi = sigKind === "ai" || kind === "ai";
       const isUnsupportedAiVariant = kind === "ai" && sigKind !== "ai";
 
-      if (isDds) { attempts.push(loadDdsCustom); attempts.push(loadDdsFallback); }
+      if (isDds) attempts.push(loadDds);
       if (kind === "tga") attempts.push(loadTga);
       if (isPsd) attempts.push(loadPsd);
       if (isPdnFile) attempts.push(loadPdn);
@@ -4336,9 +4272,7 @@ function ViewerComponent({
             onTextureErrorRef.current?.(`${texturePath.split(/[\\/]/).pop()}: ${error.message}`);
             return;
           }
-          if (!lastError || (error instanceof Error && error.message)) {
-            lastError = error;
-          }
+          lastError ||= error;
         }
       }
 
@@ -4359,7 +4293,7 @@ function ViewerComponent({
         return;
       }
 
-      applyTextureSettings(texture);
+      configureUserTexture(texture, rendererRef.current, flipTextureY, textureMode === "livery");
       texture.userData = texture.userData || {};
       texture.userData.fileFingerprint = fileFingerprint;
       cacheTexture(cacheKey, texture);
@@ -4409,6 +4343,7 @@ function ViewerComponent({
     textureReloadToken,
     textureLoader,
     onTextureReload,
+    textureMode,
     flipTextureY,
     compositeRevision,
   ]);
@@ -4446,7 +4381,7 @@ function ViewerComponent({
     }
 
     const loadTexture = async () => {
-      const cacheKey = getTextureCacheKey(windowTexturePath, flipTextureY);
+      const cacheKey = getTextureCacheKey(windowTexturePath, flipTextureY, textureMode === "livery");
       const reloadingSameFile = lastWindowTextureRequestRef.current === cacheKey;
       lastWindowTextureRequestRef.current = cacheKey;
       const fileFingerprint = await readTextureFileFingerprint(windowTexturePath);
@@ -4508,69 +4443,13 @@ function ViewerComponent({
         bytes.byteOffset + bytes.byteLength,
       );
 
-      const applyTextureSettings = (texture) => {
-        const isLiveryMode = materialStateRef.current?.textureMode === "livery";
-        texture.colorSpace = THREE.SRGBColorSpace;
-        if (!texture.isCompressedTexture && !texture.userData?.ddsDecoded && !texture.userData?.flipBaked) {
-          texture.flipY = flipTextureY;
-        }
-        texture.wrapS = isLiveryMode ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-        texture.wrapT = isLiveryMode ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-        texture.needsUpdate = true;
-        texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() || 1;
-        if (texture.isDataTexture) {
-          texture.magFilter = THREE.LinearFilter;
-          texture.minFilter = THREE.LinearMipmapLinearFilter;
-          if (!texture.mipmaps || texture.mipmaps.length === 0) {
-            texture.generateMipmaps = true;
-          }
-        }
-      };
-
       const loadNative = async () => {
         const mime = signature.mime || getTextureMimeType(extension) || "application/octet-stream";
         return loadBlobTexture(new Blob([bytes], { type: mime }), { flipY: flipTextureY, textureLoader });
       };
 
-      const loadDdsCustom = async () => {
-        const tex = await parseDDSAsync(buffer, { renderer: rendererRef.current });
-        if (!tex) throw new Error("Custom DDS parser returned null");
-        return tex;
-      };
-
-      const loadDdsFallback = async () => {
-        const loader = new DDSLoader();
-        if (typeof loader.parse === "function") {
-          return loader.parse(buffer, true);
-        }
-        const blob = new Blob([bytes], { type: "application/octet-stream" });
-        const url = URL.createObjectURL(blob);
-        try {
-          const texture = await new Promise((resolve, reject) => {
-            loader.load(url, resolve, undefined, reject);
-          });
-          return texture;
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      };
-
-      const loadTga = async () => {
-        const loader = new TGALoader();
-        if (typeof loader.parse === "function") {
-          return loader.parse(buffer);
-        }
-        const blob = new Blob([bytes], { type: "application/octet-stream" });
-        const url = URL.createObjectURL(blob);
-        try {
-          const texture = await new Promise((resolve, reject) => {
-            loader.load(url, resolve, undefined, reject);
-          });
-          return texture;
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      };
+      const loadDds = () => loadDdsTexture(buffer, rendererRef.current, flipTextureY);
+      const loadTga = () => parseTgaTexture(buffer, flipTextureY);
 
       const loadPsd = async () => loadPsdTexture(bytes);
 
@@ -4627,7 +4506,7 @@ function ViewerComponent({
       const isPdfCompatibleAi = sigKind === "ai" || kind === "ai";
       const isUnsupportedAiVariant = kind === "ai" && sigKind !== "ai";
 
-      if (isDds) { attempts.push(loadDdsCustom); attempts.push(loadDdsFallback); }
+      if (isDds) attempts.push(loadDds);
       if (kind === "tga") attempts.push(loadTga);
       if (isPsd) attempts.push(loadPsd);
       if (isPdnFile) attempts.push(loadPdn);
@@ -4656,7 +4535,7 @@ function ViewerComponent({
             onWindowTextureErrorRef.current?.(error.message);
             return;
           }
-          lastError = error;
+          lastError ||= error;
         }
       }
 
@@ -4676,7 +4555,7 @@ function ViewerComponent({
         return;
       }
 
-      applyTextureSettings(texture);
+      configureUserTexture(texture, rendererRef.current, flipTextureY, textureMode === "livery");
       texture.userData = texture.userData || {};
       texture.userData.fileFingerprint = fileFingerprint;
       cacheTexture(cacheKey, texture);
@@ -4716,6 +4595,7 @@ function ViewerComponent({
     windowTextureReloadToken,
     textureLoader,
     onTextureReload,
+    textureMode,
     flipTextureY,
   ]);
 
@@ -4773,7 +4653,7 @@ function ViewerComponent({
       let texture = null;
       let failure = null;
       try {
-        texture = await loadTextureFromPathShared(materialTexturePath, textureLoader, rendererRef.current);
+        texture = await loadTextureFromPathShared(materialTexturePath, textureLoader, rendererRef.current, { flipY: flipTextureY });
       } catch (error) {
         failure = error;
       }
@@ -4797,15 +4677,6 @@ function ViewerComponent({
         return;
       }
 
-      texture.colorSpace = THREE.SRGBColorSpace;
-      if (!texture.isCompressedTexture && !texture.userData?.ddsDecoded && !texture.userData?.flipBaked) {
-        texture.flipY = flipTextureY;
-      }
-      texture.wrapS = THREE.RepeatWrapping;
-      texture.wrapT = THREE.RepeatWrapping;
-      texture.needsUpdate = true;
-      texture.anisotropy = rendererRef.current?.capabilities?.getMaxAnisotropy?.() || 1;
-      texture.userData = texture.userData || {};
       texture.userData.fileFingerprint = fileFingerprint;
       cacheTexture(cacheKey, texture);
       releaseTexture(materialTextureRef.current);
@@ -5267,7 +5138,7 @@ function applyMaterials(
       if (!applyTextureUVSet(child.geometry, preferredUvSelection)) {
         generateBoxProjectionUVs(child.geometry);
       }
-    } else if (!shouldApply && child.geometry) {
+    } else if (child.geometry) {
       restoreBaseUVs(child.geometry);
     }
 
@@ -5359,153 +5230,6 @@ function setMaterialWireframe(material, enabled) {
   if (material.wireframe === enabled) return;
   material.wireframe = enabled;
   material.needsUpdate = true;
-}
-
-function getBaseUVs(geometry) {
-  if (!geometry) return { uv0: null, uv1: null, uv2: null, uv3: null };
-  // GTA models keep their UV sets by index. The attribute names can't be
-  // trusted: native materials move set 1 from uv2 to uv1 and set 2 onto uv2,
-  // so a cache taken after they load would put a livery on the wrong set.
-  const gtaUvSets = geometry.userData?.gtaUvSets;
-  if (Array.isArray(gtaUvSets)) {
-    return { uv0: gtaUvSets[0] || null, uv1: gtaUvSets[1] || null, uv2: gtaUvSets[2] || null, uv3: gtaUvSets[3] || null };
-  }
-  if (!geometry.userData.baseUv) {
-    geometry.userData.baseUv = geometry.attributes.uv || null;
-  }
-  if (!geometry.userData.baseUv2) {
-    geometry.userData.baseUv2 = geometry.attributes.uv2 || null;
-  }
-  if (!geometry.userData.baseUv3) {
-    geometry.userData.baseUv3 = geometry.attributes.uv3 || null;
-  }
-  if (!geometry.userData.baseUv4) {
-    geometry.userData.baseUv4 = geometry.attributes.uv4 || null;
-  }
-  return {
-    uv0: geometry.userData.baseUv,
-    uv1: geometry.userData.baseUv2,
-    uv2: geometry.userData.baseUv3,
-    uv3: geometry.userData.baseUv4,
-  };
-}
-
-function scoreUVAttribute(attribute) {
-  if (!attribute || !attribute.array || attribute.itemSize < 2) return -1;
-  const count = Math.min(attribute.count || 0, 2000);
-  if (!count) return -1;
-  const array = attribute.array;
-  const stride = attribute.itemSize;
-  let inRange = 0;
-  let valid = 0;
-  for (let i = 0; i < count; i += 1) {
-    const u = array[i * stride];
-    const v = array[i * stride + 1];
-    if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
-    valid += 1;
-    if (u >= 0 && u <= 1 && v >= 0 && v <= 1) inRange += 1;
-  }
-  if (!valid) return -1;
-  return inRange / valid;
-}
-
-function hasUVVariation(attribute) {
-  if (!attribute || !attribute.array || attribute.itemSize < 2) return false;
-  const count = Math.min(attribute.count || 0, 2000);
-  if (count < 3) return false;
-  const array = attribute.array;
-  const stride = attribute.itemSize;
-  let minU = Infinity;
-  let minV = Infinity;
-  let maxU = -Infinity;
-  let maxV = -Infinity;
-  let valid = 0;
-  for (let i = 0; i < count; i += 1) {
-    const u = array[i * stride];
-    const v = array[i * stride + 1];
-    if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
-    valid += 1;
-    minU = Math.min(minU, u);
-    minV = Math.min(minV, v);
-    maxU = Math.max(maxU, u);
-    maxV = Math.max(maxV, v);
-  }
-  if (valid < 3) return false;
-  return Math.abs(maxU - minU) > 1e-8 || Math.abs(maxV - minV) > 1e-8;
-}
-
-function chooseUVAttribute(geometry, preferUv2) {
-  const { uv0, uv1, uv2, uv3 } = getBaseUVs(geometry);
-  const candidates = [uv0, uv1, uv2, uv3];
-
-  if (Number.isInteger(preferUv2) && preferUv2 >= 0 && preferUv2 <= 3) {
-    if (candidates[preferUv2]) return candidates[preferUv2];
-    return candidates.find(Boolean) || null;
-  }
-
-  if (preferUv2) {
-    const preferredOrder = [1, 2, 3, 0];
-    let preferredIndex = -1;
-    for (const index of preferredOrder) {
-      if (candidates[index]) {
-        preferredIndex = index;
-        break;
-      }
-    }
-    if (preferredIndex === -1) return null;
-
-    const preferredAttribute = candidates[preferredIndex];
-    const preferredVaries = hasUVVariation(preferredAttribute);
-    const preferredScore = scoreUVAttribute(preferredAttribute);
-
-    let bestScored = null;
-    for (let index = 0; index < candidates.length; index += 1) {
-      const attribute = candidates[index];
-      if (!attribute) continue;
-      const score = scoreUVAttribute(attribute);
-      if (score < 0) continue;
-      if (!bestScored || score > bestScored.score) {
-        bestScored = { index, attribute, score };
-      }
-    }
-
-    if (bestScored && bestScored.index !== preferredIndex) {
-      const shouldFallback =
-        !preferredVaries ||
-        preferredScore < 0 ||
-        (bestScored.score >= LIVERY_UV_MIN_CONFIDENCE &&
-          bestScored.score - Math.max(preferredScore, 0) >= LIVERY_UV_FALLBACK_MARGIN);
-      if (shouldFallback) return bestScored.attribute;
-    }
-
-    return preferredAttribute;
-  }
-
-  if (uv0) return uv0;
-  if (uv1) return uv1;
-  if (uv2) return uv2;
-  if (uv3) return uv3;
-  return null;
-}
-
-function applyTextureUVSet(geometry, preferUv2) {
-  if (!geometry) return false;
-  const chosen = userTextureUvAttribute(geometry, chooseUVAttribute(geometry, preferUv2));
-  if (!chosen) return false;
-  if (geometry.attributes.uv !== chosen) {
-    geometry.setAttribute("uv", chosen);
-    geometry.attributes.uv.needsUpdate = true;
-  }
-  return true;
-}
-
-function restoreBaseUVs(geometry) {
-  if (!geometry) return;
-  const { uv0 } = getBaseUVs(geometry);
-  if (uv0 && geometry.attributes.uv !== uv0) {
-    geometry.setAttribute("uv", uv0);
-    geometry.attributes.uv.needsUpdate = true;
-  }
 }
 
 function generateBoxProjectionUVs(geometry) {
@@ -5647,9 +5371,7 @@ function shouldPreferLiveryUvForTarget(textureTarget) {
     raw.includes("car-paint") ||
     raw.includes("livery") ||
     raw.includes("vehicle_sign") ||
-    raw.includes("sign_1") ||
-    raw.includes("sign-1") ||
-    raw.includes("sign1") ||
+    templateSignIndex(raw) === 1 ||
     raw.includes("vehicle_decal") ||
     raw.includes("decal") ||
     raw.includes("logo") ||
@@ -5787,7 +5509,7 @@ function findWindowTemplateTarget(object) {
   for (const child of meshes) {
     const meta = getMeshMeta(child);
     meta.materialNames.forEach((name) => {
-      const score = scoreWindowTemplateName(name);
+      const score = scoreWindowTemplateName(name, meta.slotLocked && meta.slotRole);
       if (score <= 0) return;
       const candidate = makeLiveryCandidate(name, "material", score);
       if (isBetterLiveryCandidate(candidate, best)) {
@@ -5796,7 +5518,7 @@ function findWindowTemplateTarget(object) {
     });
 
     const meshLabel = meta.meshLabel;
-    const meshScore = scoreWindowTemplateName(meshLabel);
+    const meshScore = scoreWindowTemplateName(meshLabel, meta.slotLocked && meta.slotRole);
     if (meshScore > 0) {
       const candidate = makeLiveryCandidate(meshLabel, "mesh", meshScore);
       if (isBetterLiveryCandidate(candidate, best)) {
@@ -5807,27 +5529,6 @@ function findWindowTemplateTarget(object) {
 
   if (!best) return null;
   return { value: best.value, label: best.label };
-}
-
-function scoreWindowTemplateName(name) {
-  if (!name) return 0;
-  const raw = name.toString().trim().toLowerCase();
-  if (!raw) return 0;
-
-  if (raw.includes("sign_2") || raw.includes("sign-2") || raw.includes("sign2")) return 120;
-  if (raw.includes("sign_3") || raw.includes("sign-3") || raw.includes("sign3")) return 110;
-
-  const tokens = tokenizeName(raw);
-  const tokenSet = new Set(tokens);
-  if (tokenSet.has("sign") && tokenSet.has("2")) return 120;
-  if (tokenSet.has("sign") && tokenSet.has("3")) return 110;
-
-  if (raw.includes("vehglass") || raw.includes("vehicle_vehglass")) return 100;
-
-  if (raw.includes("window")) return 70;
-  if (raw.includes("glass")) return 60;
-
-  return 0;
 }
 
 function scoreLiveryName(name) {
@@ -5845,18 +5546,15 @@ function scoreLiveryName(name) {
   if (raw.includes("vehicle_paint") || raw.includes("carpaint") || raw.includes("car_paint") || raw.includes("car-paint")) return 130;
   if (raw.includes("livery")) return 110;
 
-  if (raw.includes("vehicle_sign") || raw.includes("sign_1") || raw.includes("sign-1") || raw.includes("sign1")) return 95;
-  if (raw.includes("sign_2") || raw.includes("sign-2") || raw.includes("sign2")) return 85;
-  if (raw.includes("sign_3") || raw.includes("sign-3") || raw.includes("sign3")) return 75;
+  const sign = templateSignIndex(raw);
+  if (sign === 2 || sign === 3) return sign === 2 ? 85 : 75;
+  if (raw.includes("vehicle_sign") || sign === 1) return 95;
 
   if (raw.includes("vehicle_decal")) return 90;
 
   const tokens = tokenizeName(raw);
   const tokenSet = new Set(tokens);
 
-  if (tokenSet.has("sign") && tokenSet.has("1")) return 95;
-  if (tokenSet.has("sign") && tokenSet.has("2")) return 85;
-  if (tokenSet.has("sign") && tokenSet.has("3")) return 75;
   if (tokenSet.has("sign")) return 65;
 
   if (raw.includes("decal") || tokenSet.has("decal") || tokenSet.has("decals")) return 55;

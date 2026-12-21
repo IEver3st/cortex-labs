@@ -1,10 +1,5 @@
-// Livery images off the main thread. `inspect` gives an image's size and a
-// small PNG thumbnail; `build` fits it to each dictionary's livery size and
-// encodes the DDS the write stages. The input is a file's bytes (`ext` says
-// which decoder) or RGBA the PSD and PDN decoders already produced.
-
 import { decodeImageFile as decodeFile, MAX_DECODE_SIDE as MAX_SIDE } from "./livery-decode.js";
-import { buildLiveryTexture, thumbnailRgba } from "./livery-texture.js";
+import { buildLiveryTexture, prepareLiveryRgba, thumbnailRgba } from "./livery-texture.js";
 
 async function thumbnailUrl(image) {
   const thumb = thumbnailRgba(image.rgba, image.width, image.height, 96);
@@ -29,9 +24,14 @@ self.onmessage = async (event) => {
       self.postMessage({ id, width: image.width, height: image.height, thumb: await thumbnailUrl(image) });
       return;
     }
+    if (op === "prepare") {
+      const outputs = (targets || []).map((target) => prepareLiveryRgba(image, target));
+      const transfer = [...new Set(outputs.map((output) => (output.passthrough ? output.bytes.buffer : output.rgba.buffer)))];
+      self.postMessage({ id, outputs }, transfer);
+      return;
+    }
     if (op !== "build") throw new Error(`unknown livery worker request "${op}"`);
     const outputs = (targets || []).map((target) => buildLiveryTexture(image, target));
-    // A DDS kept as it is backs several outputs; transfer each buffer once.
     const transfer = [...new Set(outputs.map((output) => output.bytes.buffer))];
     self.postMessage({ id, outputs }, transfer);
   } catch (error) {

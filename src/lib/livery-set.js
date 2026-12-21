@@ -2,8 +2,7 @@
 // new ones into its own texture dictionaries. GTA texture liveries are
 // `<prefix>_sign_N` textures: the paint samples `<prefix>_sign_1` and the
 // livery number picks N. Each dictionary keeps its own copy of each livery
-// (`x+hi.ytd` at full size, `x.ytd` smaller for distance), so a write fits
-// each image to the size that dictionary already uses. Pure: the panel and
+// (`x+hi.ytd` at full size, `x.ytd` smaller for distance). The panel and
 // dialog supply the dictionaries (the `livery_dictionaries` command) and the
 // decoded image sizes.
 
@@ -213,6 +212,21 @@ function targetDictionaries(dictionaries, parsed) {
   return base ? [base] : dictionaries.slice(0, 1);
 }
 
+export function planVehicleLiveryWrite(input) {
+  const existing = planLiveryWrite(input);
+  if (!input.items?.length || !existing.files.length) return existing;
+  const stem = (file) => stemOf(file.name || file.path).toLowerCase();
+  const vehicle = stemOf(input.modelPath).replace(HI_STEM, "").toLowerCase();
+  const base = input.dictionaries.find((file) => stem(file) === vehicle);
+  const high = input.dictionaries.filter((file) => stem(file) === `${vehicle}+hi` || stem(file) === `${vehicle}_hi`);
+  if (!base || !high.length) return existing;
+  const holding = high.filter((file) => existing.files.some((target) => target.path === file.path));
+  const preferred = high.find((file) => stem(file).endsWith("+hi")) || high[0];
+  const sizes = new Map([[base.path, 1024]]);
+  for (const file of holding.length ? holding : [preferred]) sizes.set(file.path, 4096);
+  return { ...planLiveryWrite(input, sizes), existing };
+}
+
 /**
  * What writing the staged liveries and removing the `removed` ones does.
  * `sources` maps an item id to its decoded image `{ width, height }`,
@@ -224,7 +238,7 @@ function targetDictionaries(dictionaries, parsed) {
  * removed; `checks[]` is `{ tone, text }` with tone confirm, caution or
  * destructive.
  */
-export function planLiveryWrite({ modelPath = "", dictionaries = [], pattern, items = [], removed = [], sources = {}, signPrefix = null }) {
+export function planLiveryWrite({ modelPath = "", dictionaries = [], pattern, items = [], removed = [], sources = {}, signPrefix = null }, sizes = null) {
   const plan = { blocked: null, pending: false, files: [], removals: [], checks: [] };
   const parsed = parseLiveryPattern(pattern);
   if (parsed.error) {
@@ -241,7 +255,8 @@ export function planLiveryWrite({ modelPath = "", dictionaries = [], pattern, it
     plan.blocked = `${fileNameOf(modelPath) || "This model"} has no texture dictionary of its own beside it to hold liveries.`;
     return plan;
   }
-  const targets = targetDictionaries(dictionaries, parsed);
+  const original = targetDictionaries(dictionaries, parsed);
+  const targets = sizes ? dictionaries.filter((file) => sizes.has(file.path) || original.includes(file)) : original;
   const locked = targets.filter((dictionary) => dictionary.legacy === false);
   if (locked.length) {
     plan.blocked = `${joinList(locked.map((dictionary) => dictionary.name))} ${locked.length === 1 ? "is not a" : "are not"} legacy GTA V texture ${locked.length === 1 ? "dictionary" : "dictionaries"}, so Cortex cannot write ${locked.length === 1 ? "it" : "them"}.`;
@@ -263,6 +278,7 @@ export function planLiveryWrite({ modelPath = "", dictionaries = [], pattern, it
   const stretched = new Map();
   const removing = new Set(plan.removals);
   for (const dictionary of targets) {
+    const side = sizes?.get(dictionary.path);
     const liveries = (dictionary.textures || [])
       .map((texture) => ({ texture, number: parsed.numberOf(texture?.name) }))
       .filter((entry) => entry.number != null)
@@ -275,10 +291,11 @@ export function planLiveryWrite({ modelPath = "", dictionaries = [], pattern, it
       const holder = liveries.find((entry) => entry.number === item.number)?.texture || null;
       const shape = holder?.width && holder?.height ? holder : model;
       const source = sources[item.id];
-      const size = shape
+      const size = side ? { width: side, height: side } : shape
         ? { width: shape.width, height: shape.height }
         : source?.width ? fittedLiverySize(source) : null;
-      const levels = shape?.levels || 0;
+      const levels = side && (shape?.width !== side || shape?.height !== side)
+        ? Math.log2(side) - 1 : shape?.levels || 0;
       const name = holder ? holder.name : parsed.nameFor(item.number);
       file.textures.push({
         itemId: item.id,
@@ -376,7 +393,12 @@ export function normalizeLiverySet(value) {
   for (const item of Array.isArray(value.items) ? value.items : []) {
     const number = Number(item?.number);
     if (typeof item?.path !== "string" || !item.path || !isLiveryNumber(number) || numbers.has(number)) continue;
-    const id = typeof item.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(item.id) && !ids.has(item.id) ? item.id : `r${number}`;
+    let id = typeof item.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(item.id) && !ids.has(item.id) ? item.id : `r${number}`;
+    if (ids.has(id)) {
+      let suffix = 1;
+      while (ids.has(`r${number}_${suffix}`)) suffix += 1;
+      id = `r${number}_${suffix}`;
+    }
     numbers.add(number);
     ids.add(id);
     items.push({ id, path: item.path, number });

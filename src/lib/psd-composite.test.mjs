@@ -294,6 +294,78 @@ test("decodes actual layers instead of white placeholder when Maximize Compatibi
   assert.deepEqual(Array.from(decoded.data.slice(8, 12)), [240, 200, 30, 255]);
 });
 
+test("layered PSD keeps inside strokes on tight edges without outlining document or clipping crops", () => {
+  const effects = {
+    stroke: [{
+      enabled: true, position: "inside", size: { units: "Pixels", value: 2 },
+      opacity: 1, blendMode: "normal", fillType: "color", color: { r: 245, g: 191, b: 89 },
+    }],
+  };
+  const bytes = writePsdUint8Array({
+    width: 20,
+    height: 20,
+    imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    children: [
+      { left: -1, top: 0, imageData: solidRgba(18, 8, 42, 208, 207), effects },
+      { left: 4, top: 10, imageData: solidRgba(12, 8, 255, 255, 255) },
+      { left: 1, top: 10, imageData: solidRgba(18, 8, 42, 208, 207), effects, clipping: true },
+    ],
+  });
+  const decoded = decodePsdImage(bytes, readPsd);
+  assert.equal(decoded.source, "layers");
+  const red = (x, y) => decoded.data[(y * decoded.width + x) * 4];
+  for (let y = 0; y < 8; y += 1) {
+    const horizontal = y < 2 || y >= 6;
+    for (let x = 0; x < 17; x += 1) {
+      assert.equal(red(x, y), horizontal || x === 0 || x >= 15 ? 245 : 42, `stripe at ${x},${y}`);
+    }
+    for (let x = 4; x < 16; x += 1) {
+      assert.equal(red(x, y + 10), horizontal ? 245 : 42, `clipped stripe at ${x},${y + 10}`);
+    }
+  }
+});
+
+test("layered PSD keeps shape strokes, clipped effects and layer opacity through a binary round trip", () => {
+  const px = (value) => ({ units: "Pixels", value });
+  const gold = { r: 245, g: 170, b: 40 };
+  const teal = { r: 32, g: 157, b: 184 };
+  const pixel = (data, x, y) => Array.from(data.subarray((y * 48 + x) * 4, (y * 48 + x + 1) * 4));
+  const render = (...children) => {
+    const bytes = writePsdUint8Array({
+      width: 48, height: 32, children,
+      imageResources: { versionInfo: { version: 1, hasRealMergedData: false, writerName: "PS", readerName: "PS", fileVersion: 1 } },
+    });
+    const result = decodePsdImage(bytes, readPsd);
+    assert.equal(result.source, "layers");
+    return result.data;
+  };
+  const path = {
+    open: false, fillRule: "non-zero", operation: "combine",
+    knots: [[10, 8], [38, 8], [38, 24], [10, 24]].map(([x, y]) => ({ linked: false, points: [x, y, x, y, x, y] })),
+  };
+  const shape = {
+    vectorFill: { type: "color", color: teal },
+    vectorMask: { paths: [path] },
+    vectorStroke: { strokeEnabled: true, fillEnabled: false, lineWidth: px(3), lineAlignment: "inside", content: { type: "color", color: gold } },
+  };
+  const outline = render(shape);
+  assert.deepEqual(pixel(outline, 10, 15), [245, 170, 40, 255]);
+  for (const x of [9, 13, 24, 34, 38]) assert.equal(pixel(outline, x, 15)[3], 0);
+  const body = { left: 10, top: 8, imageData: solidRgba(28, 16, 32, 157, 184) };
+  const stroke = { enabled: true, size: px(4), position: "outside", color: gold, fillType: "color", opacity: 1 };
+  const black = { ...stroke, size: px(2), color: { r: 0, g: 0, b: 0 }, blendMode: "multiply" };
+  const stack = render({ ...body, opacity: 0.5, effects: { stroke: [black, stroke] } });
+  assert.deepEqual(pixel(stack, 9, 15), [0, 0, 0, 128]);
+  assert.deepEqual(pixel(stack, 7, 15), [245, 170, 40, 128]);
+  assert.deepEqual(pixel(stack, 24, 15), [32, 157, 184, 128]);
+  const child = { ...body, left: 39, clipping: true, effects: { stroke: [stroke] } };
+  assert.deepEqual(pixel(render(body, child), 37, 15), [245, 170, 40, 255]);
+  const inside = { ...stroke, position: "inside" };
+  const invisibleGlow = { enabled: true, opacity: 0, size: px(0), color: gold };
+  const visible = render({ ...body, effects: { stroke: [inside] } });
+  assert.deepEqual(render({ ...body, effects: { stroke: [inside], outerGlow: invisibleGlow } }), visible);
+});
+
 test("uses merged composite fast path when Maximize Compatibility is on", () => {
   const w = 2;
   const h = 2;

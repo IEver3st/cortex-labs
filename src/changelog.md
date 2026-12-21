@@ -1,3 +1,28 @@
+version: 6.5.8
+date: 2026-12-18
+> Write paired vehicle liveries in BC7 at 4096 HI and 1024 LOW.
+
+## Improved
+- Texture sizes | Write both resolutions together or keep the existing files and sizes. Canvas replaces only the copies already in the vehicle.
+- Compression | Choose BC7, DXT5 or DXT1. Review memory use before writing and check the saved textures afterward.
+
+## Fixed
+- DDS imports | Studio respects the selected compression even when the image already fits. A failed BC7 encode stops the write.
+
+---
+
+version: 6.5.7
+date: 2026-12-14
+> Restores missing Photoshop strokes and fixes texture placement and loading in Livery and Multi.
+
+## Fixed
+- Photoshop strokes | Inside strokes now follow straight edges in PSD previews and Variant Builder. Outline-only shapes keep their outlines, and stacked strokes keep their order and opacity.
+- Clipped layers and masks | Strokes, glows and shadows stay visible at clipped edges. Masks with reduced density preserve partially visible artwork.
+- Livery placement | Multi uses the correct UV channel. Clearing a livery restores the original mapping, and numbered paint textures stay on the body.
+- Body and window textures | TGA and DDS previews load more reliably. Switching modes or opening a second viewer keeps each texture's orientation and wrapping intact.
+
+---
+
 version: 6.5.6
 date: 2026-12-02
 > Upgrades Livery Canvas with template-free backdrops and sheet-only reference guides, crisp UV part outlines, one-click solid part colouring, and independent width/height, skew, vertical flip, and asymmetry controls.
