@@ -199,7 +199,7 @@ The desktop app includes the native integrations required for dialogs, file watc
 
 ### Clone and install
 
-The source is published here under the [Cortex Studio Source-Available License](./LICENSE). `main` is updated with each release.
+Cortex Studio's source is private from 7.0.0 on. `main` holds the last public source, 6.5.8, and these steps build that version. It stays available under the [Cortex Studio Source-Available License 1.0](./LICENSE-SOURCE-AVAILABLE).
 
 The bridge builds against [CodeWalker](https://github.com/dexyfex/CodeWalker), which must sit in `external/CodeWalker` next to this repository. CI pins the commit it builds against in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
 
@@ -295,21 +295,9 @@ Cortex Studio is designed around local, user-directed work:
 - Juno is off unless you sign in, sends only what its disclosure lists, and keeps its sign-in in Windows Credential Manager;
 - anonymous usage stats (a random ID, the app version, and counts of launches and saves) start on first launch, never include files or account details, and turn off in Settings > Privacy.
 
-## Contributing
+## Feedback
 
-Contributions are welcome, especially when they improve format fidelity, viewer responsiveness, desktop reliability, or the clarity of the creative workflow.
-
-A strong contribution should:
-
-1. preserve user-owned source assets and explicit manual choices;
-2. include a focused regression test for parser, material, or template changes;
-3. verify the native boundary when dialogs, files, watches, sidecars, or exports change;
-4. update user or contract documentation when shipped behavior changes;
-5. avoid broad cleanup unrelated to the change.
-
-Open an issue before starting a large workflow or format change so the compatibility and integration surface can be discussed.
-
-Accepted pull requests are carried into the next release's source snapshot. Submitting one licenses it to the project under section 3 of the [license](./LICENSE). CI builds every pull request without access to release secrets.
+Bug reports and feature requests are welcome in [GitHub Issues](https://github.com/IEver3st/cortex-labs/issues). Pull requests aren't accepted because the public source is no longer updated.
 
 ## Reporting problems
 
@@ -326,12 +314,12 @@ Do not publish credentials, paid assets, or proprietary source files in an issue
 
 ## License
 
-Cortex Studio is source-available under the [Cortex Studio Source-Available License 1.0](./LICENSE). Copyright (c) 2026 Ever3st.
+Cortex Studio 7.0.0 and later are free to use under the [Cortex Studio License 2.0](./LICENSE). Copyright (c) 2026 Ever3st.
 
-- **You can** use it for anything, including commercial livery work. What you make with it is yours. You can also read the code, build it, modify it for your own use or your team's, and send changes back as pull requests.
-- **You can't** redistribute it or a modified version, sell or bundle it, or rebrand it as your own. Adding features (AI included), reskinning the interface, or renaming it doesn't make it a new product: it is still a modified version of Cortex Studio. To share Cortex Studio, link to this repository or its [releases](https://github.com/IEver3st/cortex-labs/releases).
+- **You can** use it for anything, including commercial livery work. What you make with it is yours.
+- **You can't** redistribute, resell, modify, reverse engineer or rebrand it. To share Cortex Studio, link to its [releases](https://github.com/IEver3st/cortex-labs/releases).
 
-Contributions are licensed to the project under section 3 of the license. Versions up to 4.1.0 remain under the licenses they were published with.
+Versions 5.0.0 through 6.x, including the source in this repository, remain under the [Source-Available License 1.0](./LICENSE-SOURCE-AVAILABLE). Versions up to 4.1.0 remain under the licenses they were published with.
 
 Report security problems privately as described in [SECURITY.md](./SECURITY.md).
 
