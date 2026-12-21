@@ -345,6 +345,124 @@
 .lv-liv-checks li.is-destructive { color: var(--mg-destructive); }
 .lv-liv-checks li.is-destructive .lv-dot { background: var(--mg-destructive); }
 
+.lv-liv-write-foot .se-dialog-lines .se-line-text {
+  flex: 1 1 14em;
+}
+
+.lv-liv-changes {
+  display: grid;
+  gap: 8px;
+}
+
+.lv-liv-changes h3 {
+  margin: 4px 0 0;
+}
+
+.lv-liv-changes ul {
+  display: grid;
+  max-height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.lv-liv-change {
+  display: grid;
+  grid-template-columns: 26px auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--cx-rule);
+}
+
+.lv-liv-change .lv-liv-number {
+  padding-top: 10px;
+  text-align: right;
+}
+
+.lv-liv-change-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lv-liv-change-arrow {
+  width: 14px;
+  height: 14px;
+  color: var(--mg-muted);
+}
+
+.lv-liv-thumb.is-none {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--cx-rule);
+}
+
+.lv-liv-change-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.lv-liv-change-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--cx-fs-control);
+}
+
+.lv-liv-change-mode {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.lv-liv-change.is-delete .lv-liv-change-mode {
+  color: var(--mg-destructive);
+}
+
+.lv-liv-change-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mg-muted);
+}
+
+.lv-liv-change-dest {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  font-family: var(--font-hud);
+  font-size: var(--cx-fs-meta);
+  color: var(--mg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lv-liv-change-dest > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lv-liv-change-dest > span:last-child {
+  flex-shrink: 0;
+}
+
+.lv-liv-change-check {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: var(--cx-fs-body);
+}
+
+.lv-liv-change-check.is-ok .lv-dot { background: var(--cx-confirm); }
+.lv-liv-change-check.is-warn .lv-dot { background: var(--cx-caution); }
+.lv-liv-change-check.is-error { color: var(--mg-destructive); }
+.lv-liv-change-check.is-error .lv-dot { background: var(--mg-destructive); }
+
 .lv-liv-backup {
   margin: 0;
   font-family: var(--font-hud);
@@ -367,7 +485,9 @@
 
 @media (forced-colors: active) {
   .lv-liv-row.is-selected,
-  .lv-liv-row.is-drop {
+  .lv-liv-row.is-drop,
+  .lv-liv-input:focus,
+  .lv-liv-main:focus-visible {
     outline: 2px solid Highlight;
   }
 }

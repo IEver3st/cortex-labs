@@ -4,6 +4,35 @@ All notable changes to Cortex Studio are documented here.
 
 ---
 
+## [6.5.8] - 2026-12-18
+
+Livery writes now default to BC7 with 4096 × 4096 HI and 1024 × 1024 LOW textures.
+
+### Improved
+
+- Write each staged livery to both vehicle dictionaries when a matching pair exists. Choose **Keep existing files and sizes** to use the vehicle's original layout. Canvas replaces existing copies only.
+- Choose BC7, DXT5 or DXT1 and review the size and estimated memory use for each file before writing. Studio reopens the files to check the output.
+
+### Fixed
+
+- A same-size DDS can no longer override your compression choice. BC7 encoding failures stop the write so you can retry without silently switching to DXT5.
+
+---
+
+## [6.5.7] - 2026-12-14
+
+Restores missing Photoshop strokes and fixes texture placement and loading in Livery and Multi.
+
+### Fixed
+
+- Restored missing Photoshop inside strokes along straight layer edges in PSD previews and Variant Builder. Strokes follow the original layer even when it extends beyond the canvas or a clipping mask.
+- Restored outline-only Photoshop shapes and preserved stroke order, blend modes and layer opacity. Clipped styles can now reach into the visible area from beyond the clipping base.
+- Fixed missing inner glows and shadows on tightly cropped layers, invisible glows erasing strokes, and fill layers losing partial coverage outside reduced-density masks.
+- Fixed Multi choosing the wrong livery UVs and both viewers keeping livery coordinates after clearing a texture. Numbered paint textures such as `patrol_sign_20` no longer trigger window targeting, and secondary paint names work without shader metadata.
+- Fixed TGA and fallback DDS texture loading for vehicle bodies and windows. Previews now keep texture wrapping and vertical orientation separate across viewers and modes.
+
+---
+
 ## [6.5.6] - 2026-12-02
 
 Upgrades Livery Canvas with template-free backdrops and sheet-only reference guides, crisp UV part outlines, one-click solid part colouring, and independent width/height, skew, vertical flip, and asymmetry controls.

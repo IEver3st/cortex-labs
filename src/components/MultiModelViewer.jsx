@@ -1,3 +1,4 @@
+import { resolvePaintLayerSlot } from "../lib/native-material-plan.js";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
@@ -7,6 +8,8 @@ import { readFile } from "@tauri-apps/plugin-fs";
 import {
   maybeAutoFixYftUpAxis,
   applyLiveryToModel,
+  scoreWindowTemplateName,
+  applyTextureUVSet,
   loadTextureFromPath,
   disposeTexture,
   loadModelFile,
@@ -997,7 +1000,7 @@ function MultiModelViewer({
     const token = channel.token;
     const field = kind === "livery" ? "liveryError" : "windowError";
     try {
-      const texture = await loadTextureFromPath(path, textureLoader, rendererRef.current);
+      const texture = await loadTextureFromPath(path, textureLoader, rendererRef.current, { clampToEdge: true, throwOnError: true });
       if (disposedRef.current || token !== channel.token) {
         disposeTexture(texture);
         return;
@@ -1307,6 +1310,7 @@ function applyWindowDesignToModel(object, texture, windowTarget) {
       }
       return;
     }
+    applyTextureUVSet(child.geometry, false);
     const baseMaterial = child.userData.baseMaterial || child.material;
     if (!child.userData.windowMaterial) {
       const material = new THREE.MeshStandardMaterial({
@@ -1348,7 +1352,7 @@ function matchesWindowTarget(mesh, target) {
 function isWindowMesh(mesh) {
   const baseMaterial = mesh.userData?.baseMaterial || mesh.material;
   const text = `${getMaterialNames(baseMaterial).join(" ")} ${mesh.name || ""}`.toLowerCase();
-  return ["window", "glass", "vehglass", "sign_2", "sign-2", "sign2", "sign_3", "sign-3", "sign3"].some((token) => text.includes(token));
+  return scoreWindowTemplateName(text, resolvePaintLayerSlot(mesh.userData?.nativeMaterial || mesh.userData?.gtaShader)) > 0;
 }
 
 function collectTextureTargets(object) {
@@ -1369,8 +1373,8 @@ function collectTextureTargets(object) {
 function findWindowTemplateTarget(object) {
   if (!object) return null;
   let best = null;
-  const consider = (label, kind) => {
-    const score = scoreWindowTemplateName(label);
+  const consider = (label, kind, paintSlot) => {
+    const score = scoreWindowTemplateName(label, paintSlot);
     if (score <= 0 || (best && score <= best.score)) return;
     best = {
       score,
@@ -1380,24 +1384,11 @@ function findWindowTemplateTarget(object) {
   };
   object.traverse((child) => {
     if (!child.isMesh) return;
-    getMaterialNames(child.userData?.baseMaterial || child.material).forEach((name) => consider(name, "material"));
-    consider(ensureMeshLabel(child), "mesh");
+    const paintSlot = resolvePaintLayerSlot(child.userData?.nativeMaterial || child.userData?.gtaShader);
+    getMaterialNames(child.userData?.baseMaterial || child.material).forEach((name) => consider(name, "material", paintSlot));
+    consider(ensureMeshLabel(child), "mesh", paintSlot);
   });
   return best ? { value: best.value, label: best.label } : null;
-}
-
-function scoreWindowTemplateName(name) {
-  const raw = String(name || "").trim().toLowerCase();
-  if (!raw) return 0;
-  if (raw.includes("sign_2") || raw.includes("sign-2") || raw.includes("sign2")) return 120;
-  if (raw.includes("sign_3") || raw.includes("sign-3") || raw.includes("sign3")) return 110;
-  const tokens = new Set(raw.split(/[^a-z0-9]+/g).filter(Boolean));
-  if (tokens.has("sign") && tokens.has("2")) return 120;
-  if (tokens.has("sign") && tokens.has("3")) return 110;
-  if (raw.includes("vehglass")) return 100;
-  if (raw.includes("window")) return 70;
-  if (raw.includes("glass")) return 60;
-  return 0;
 }
 
 function getMaterialNames(material) {

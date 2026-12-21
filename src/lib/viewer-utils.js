@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import { DDSLoader } from "three/examples/jsm/loaders/DDSLoader";
 import { TGALoader } from "three/examples/jsm/loaders/TGALoader";
 import { DFFLoader } from "dff-loader";
 import { invoke } from "@tauri-apps/api/core";
@@ -9,7 +8,7 @@ import { userTextureUvAttribute } from "./clmesh-object.js";
 import { resolvePaintLayerSlot } from "./native-material-plan.js";
 import { diffusePointLights } from "./native-shader.js";
 import { normalizeVehiclePaint, paintDisplayColor } from "./vehicle-paint.js";
-import { parseDDSAsync } from "./dds";
+import { loadDdsTexture } from "./dds";
 import { createWorkerClient } from "./worker-client.js";
 import { selectPdnImage } from "./pdn-reader.js";
 import { decodePsdImage } from "./psd-composite.js";
@@ -482,14 +481,23 @@ function hasUvVariationForLivery(attribute) {
   return Math.abs(maxU - minU) > 1e-8 || Math.abs(maxV - minV) > 1e-8;
 }
 
-function chooseLiveryUvAttribute(geometry) {
-  if (!geometry?.attributes) return null;
-  const candidates = [
-    geometry.attributes.uv || null,
-    geometry.attributes.uv2 || null,
-    geometry.attributes.uv3 || null,
-    geometry.attributes.uv4 || null,
-  ];
+const originalUvSets = new WeakMap();
+
+function getUvSets(geometry) {
+  if (Array.isArray(geometry.userData?.gtaUvSets)) return geometry.userData.gtaUvSets;
+  let sets = originalUvSets.get(geometry);
+  if (!sets) {
+    const { uv, uv2, uv3, uv4 } = geometry.attributes;
+    sets = [uv, uv2, uv3, uv4];
+    originalUvSets.set(geometry, sets);
+  }
+  return sets;
+}
+
+function chooseTextureUv(geometry, selection) {
+  const candidates = getUvSets(geometry);
+  if (Number.isInteger(selection)) return candidates[selection] || candidates.find(Boolean);
+  if (!selection) return candidates.find(Boolean);
   const preferredOrder = [1, 2, 3, 0];
   let preferredIndex = -1;
   for (const index of preferredOrder) {
@@ -524,6 +532,20 @@ function chooseLiveryUvAttribute(geometry) {
   }
 
   return preferred;
+}
+
+export function applyTextureUVSet(geometry, selection) {
+  const chosen = userTextureUvAttribute(geometry, chooseTextureUv(geometry, selection));
+  if (!chosen) return false;
+  if (geometry.attributes.uv !== chosen) geometry.setAttribute("uv", chosen);
+  return true;
+}
+
+export function restoreBaseUVs(geometry) {
+  const sets = geometry.userData?.gtaUvSets || originalUvSets.get(geometry);
+  if (!sets || (geometry.attributes.uv || null) === (sets[0] || null)) return;
+  if (sets[0]) geometry.setAttribute("uv", sets[0]);
+  else geometry.deleteAttribute("uv");
 }
 
 function isSmallCageMesh(worldSize, modelMaxDimension) {
@@ -696,6 +718,25 @@ function ensureMeshLabel(mesh) {
   return label;
 }
 
+export function isSecondaryPaintName(name) {
+  return /(?:^|[^a-z0-9])(?:(?:vehicle|car)[_-]?paint[_-]?2|secondary)(?=$|[^a-z0-9])/i.test(name);
+}
+
+export function templateSignIndex(name) {
+  const match = /(?:^|[^a-z0-9])sign[\s_-]*([123])(?=$|[^a-z0-9])/i.exec(name);
+  return match ? Number(match[1]) : 0;
+}
+
+export function scoreWindowTemplateName(name, paintSlot = null) {
+  const raw = String(name || "").trim().toLowerCase();
+  const sign = paintSlot ? 0 : templateSignIndex(raw);
+  if (sign === 2 || sign === 3) return sign === 2 ? 120 : 110;
+  if (raw.includes("vehglass")) return 100;
+  if (raw.includes("window")) return 70;
+  if (raw.includes("glass")) return 60;
+  return 0;
+}
+
 function matchesVehicleLiveryName(name) {
   if (!name) return false;
   const raw = name.toString().trim().toLowerCase();
@@ -707,9 +748,7 @@ function matchesVehicleLiveryName(name) {
     raw.includes("car-paint") ||
     raw.includes("livery") ||
     raw.includes("vehicle_sign") ||
-    raw.includes("sign_1") ||
-    raw.includes("sign-1") ||
-    raw.includes("sign1") ||
+    templateSignIndex(raw) === 1 ||
     raw.includes("vehicle_decal") ||
     raw.includes("decal") ||
     raw.includes("logo") ||
@@ -728,14 +767,7 @@ function detectVehicleColorSlot(names) {
 
   if (!raw) return null;
 
-  if (
-    /vehicle[_-]?paint[_-]?2/.test(raw) ||
-    /car[_-]?paint[_-]?2/.test(raw) ||
-    /carpaint2/.test(raw) ||
-    /secondary/.test(raw)
-  ) {
-    return "secondary";
-  }
+  if (isSecondaryPaintName(raw)) return "secondary";
 
   if (
     raw.includes("lightsemissive") ||
@@ -781,22 +813,9 @@ function getDualMeshMeta(child) {
     (value) => typeof value === "string" && value.trim().length > 0,
   );
   const searchNames = [meshLabel, ...materialNames, ...textureRefNames];
-  const isGlass = searchNames.some((name) => {
-    const lower = name.toString().trim().toLowerCase();
-    return (
-      lower.includes("glass") ||
-      lower.includes("window") ||
-      lower.includes("vehglass") ||
-      lower.includes("sign_2") ||
-      lower.includes("sign-2") ||
-      lower.includes("sign2") ||
-      lower.includes("sign_3") ||
-      lower.includes("sign-3") ||
-      lower.includes("sign3")
-    );
-  });
-
   const layerSlot = resolvePaintLayerSlot(child.userData?.nativeMaterial || child.userData?.gtaShader);
+  const isGlass = [meshLabel, ...materialNames].some((name) => /glass|window/i.test(name))
+    || (!layerSlot && searchNames.some((name) => scoreWindowTemplateName(name) > 0));
   const slotLocked = layerSlot !== undefined;
   const slotRole = isGlass ? null : slotLocked ? layerSlot : detectVehicleColorSlot(searchNames);
   const isLiveryTarget = searchNames.some((name) => matchesVehicleLiveryName(name));
@@ -878,6 +897,7 @@ export function applyLiveryToModel(object, bodyColor, texture, vehiclePaint, { n
     const shouldTexture = Boolean(texture) && meta.isLiveryTarget && !meta.isGlass && (slotRole === "primary" || !slotRole);
     const shouldApply = Boolean(slotRole) || shouldTexture || meta.isGlass;
 
+    if (!shouldTexture) restoreBaseUVs(child.geometry);
     const nativeMaterial = native ? child.userData.nativeMaterialObject : null;
     if (nativeMaterial && !shouldTexture) {
       // Same tint rule as the single viewer: a paint slot's colour, else the
@@ -899,13 +919,7 @@ export function applyLiveryToModel(object, bodyColor, texture, vehiclePaint, { n
 
     const color = slotRole ? new THREE.Color(paintDisplayColor(paint[slotRole])) : NEUTRAL_TINT;
 
-    if (shouldTexture) {
-      const liveryUv = userTextureUvAttribute(child.geometry, chooseLiveryUvAttribute(child.geometry));
-      if (liveryUv && child.geometry.attributes.uv !== liveryUv) {
-        child.geometry.setAttribute("uv", liveryUv);
-        child.geometry.attributes.uv.needsUpdate = true;
-      }
-    }
+    if (shouldTexture) applyTextureUVSet(child.geometry, true);
 
     const material = getOrCreateDualMaterial(child, color, shouldTexture ? texture : null, {
       isGlass: meta.isGlass,
@@ -963,7 +977,77 @@ export function disposeTexture(texture) {
   texture.dispose?.();
 }
 
-export async function loadTextureFromPath(texturePath, textureLoader, renderer, { flipY = true, throwOnError = false } = {}) {
+export function parseTgaTexture(buffer, flipY) {
+  if (buffer.byteLength < 18) throw new Error("Truncated TGA header.");
+  const header = new DataView(buffer);
+  const type = header.getUint8(2);
+  const width = header.getUint16(12, true);
+  const height = header.getUint16(14, true);
+  const count = width * height;
+  const pixelBytes = header.getUint8(16) / 8;
+  if (!count || width > 16384 || height > 16384 || ![1, 2, 3, 4].includes(pixelBytes)) {
+    throw new Error("Invalid or oversized TGA image.");
+  }
+  const indexed = type === 1 || type === 9;
+  const grayscale = type === 3 || type === 11;
+  const paletteLength = header.getUint16(5, true);
+  if (indexed && (pixelBytes !== 1 || !paletteLength || paletteLength > 256 || header.getUint16(3, true) !== 0)) {
+    throw new Error("Unsupported TGA color map.");
+  }
+  if ((grayscale && pixelBytes > 2) || (!grayscale && !indexed && pixelBytes < 2)) {
+    throw new Error("Invalid TGA pixel depth.");
+  }
+  let offset = 18 + header.getUint8(0);
+  if (indexed) offset += paletteLength * 3;
+  const checkPalette = (length) => {
+    for (let i = offset; i < offset + length; i += 1) {
+      if (i >= buffer.byteLength || header.getUint8(i) >= paletteLength) throw new Error("Invalid TGA palette index.");
+    }
+  };
+  if (type === 9 || type === 10 || type === 11) {
+    let remaining = count;
+    while (remaining > 0) {
+      if (offset >= buffer.byteLength) throw new Error("Truncated TGA packet.");
+      const packet = header.getUint8(offset++);
+      const length = (packet & 127) + 1;
+      if (length > remaining) throw new Error("Invalid TGA packet length.");
+      const stored = packet & 128 ? 1 : length;
+      if (indexed) checkPalette(stored);
+      offset += stored * pixelBytes;
+      remaining -= length;
+    }
+  } else {
+    if (indexed) checkPalette(count);
+    offset += count * pixelBytes;
+  }
+  if (offset > buffer.byteLength) throw new Error("Truncated TGA pixel data.");
+  const parsed = new TGALoader().parse(buffer);
+  if (parsed?.data?.length !== count * 4) throw new Error("TGA decode returned incomplete pixels.");
+  const texture = new THREE.DataTexture(parsed.data, width, height, THREE.RGBAFormat);
+  texture.generateMipmaps = parsed.generateMipmaps !== false;
+  texture.minFilter = parsed.minFilter || THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.flipY = flipY;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export function configureUserTexture(texture, renderer, flipY, clampToEdge) {
+  texture.colorSpace = THREE.SRGBColorSpace;
+  if (!texture.isCompressedTexture && !texture.userData?.ddsDecoded && !texture.userData?.flipBaked) texture.flipY = flipY;
+  texture.wrapS = texture.wrapT = clampToEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  texture.needsUpdate = true;
+  texture.anisotropy = renderer?.capabilities.getMaxAnisotropy() || 1;
+  if (texture.isDataTexture) {
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    if (!texture.mipmaps || texture.mipmaps.length === 0) {
+      texture.generateMipmaps = true;
+    }
+  }
+}
+
+export async function loadTextureFromPath(texturePath, textureLoader, renderer, { flipY = true, throwOnError = false, clampToEdge = false } = {}) {
   if (!texturePath) return null;
 
   let bytes = null;
@@ -985,65 +1069,13 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer, 
   const signature = sniffTextureSignature(bytes);
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 
-  const applySettings = (texture) => {
-    texture.colorSpace = THREE.SRGBColorSpace;
-    if (!texture.isCompressedTexture && !texture.userData?.ddsDecoded && !texture.userData?.flipBaked) texture.flipY = flipY;
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.needsUpdate = true;
-    texture.anisotropy = renderer?.capabilities.getMaxAnisotropy() || 1;
-    if (texture.isDataTexture) {
-      texture.magFilter = THREE.LinearFilter;
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-      if (!texture.mipmaps || texture.mipmaps.length === 0) {
-        texture.generateMipmaps = true;
-      }
-    }
-  };
-
   const loadNative = async () => {
     const mime = signature.mime || getTextureMimeType(extension) || "application/octet-stream";
     return loadBlobTexture(new Blob([bytes], { type: mime }), { flipY, textureLoader });
   };
 
-  const loadDdsCustom = async () => {
-    const tex = await parseDDSAsync(buffer, { renderer, flipY });
-    if (!tex) throw new Error("Custom DDS parser returned null");
-    return tex;
-  };
-
-  const loadDdsFallback = async () => {
-    const loader = new DDSLoader();
-    if (typeof loader.parse === "function") return loader.parse(buffer, true);
-    const blob = new Blob([bytes], { type: "application/octet-stream" });
-    const url = URL.createObjectURL(blob);
-    try {
-      return await new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
-    } finally { URL.revokeObjectURL(url); }
-  };
-
-  const loadTga = async () => {
-    const loader = new TGALoader();
-    if (typeof loader.parse === "function") {
-      const parsed = loader.parse(buffer);
-      if (parsed?.isTexture) return parsed;
-      if (!parsed?.data || !parsed.width || !parsed.height) throw new Error("TGA decode returned empty image data.");
-      // TGALoader.parse returns a plain RGBA descriptor with top-down rows;
-      // wrap it in a real DataTexture so Three.js and texture.clone() work.
-      const texture = new THREE.DataTexture(parsed.data, parsed.width, parsed.height, THREE.RGBAFormat);
-      texture.generateMipmaps = parsed.generateMipmaps !== false;
-      texture.minFilter = parsed.minFilter || THREE.LinearMipmapLinearFilter;
-      texture.magFilter = THREE.LinearFilter;
-      texture.flipY = flipY;
-      texture.needsUpdate = true;
-      return texture;
-    }
-    const blob = new Blob([bytes], { type: "application/octet-stream" });
-    const url = URL.createObjectURL(blob);
-    try {
-      return await new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
-    } finally { URL.revokeObjectURL(url); }
-  };
+  const loadDds = () => loadDdsTexture(buffer, renderer, flipY);
+  const loadTga = () => parseTgaTexture(buffer, flipY);
 
   const loadPsd = async () => loadPsdTexture(bytes);
 
@@ -1089,7 +1121,7 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer, 
   const kind = (extension || "").toLowerCase();
   const sigKind = (signature.kind || "").toLowerCase();
   const isPdfCompatibleAi = sigKind === "ai" || kind === "ai";
-  if (kind === "dds" || sigKind === "dds") { attempts.push(loadDdsCustom); attempts.push(loadDdsFallback); }
+  if (kind === "dds" || sigKind === "dds") attempts.push(loadDds);
   if (kind === "tga") attempts.push(loadTga);
   if (kind === "psd" || sigKind === "psd") attempts.push(loadPsd);
   if (kind === "pdn" || sigKind === "pdn") attempts.push(loadPdn);
@@ -1105,8 +1137,7 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer, 
       if (texture) break;
     } catch (error) {
       if (error?.type === "unsupported-bit-depth" || error?.type === "incomplete-file") throw error;
-      lastError = error;
-      /* continue */
+      lastError ||= error;
     }
   }
   if (!texture) {
@@ -1116,7 +1147,7 @@ export async function loadTextureFromPath(texturePath, textureLoader, renderer, 
     }
     return null;
   }
-  applySettings(texture);
+  configureUserTexture(texture, renderer, flipY, clampToEdge);
   return texture;
 }
 

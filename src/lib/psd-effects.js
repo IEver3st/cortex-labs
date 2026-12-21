@@ -271,7 +271,7 @@ export function blendRgbaBuffers(
   srcY,
   srcW,
   srcH,
-  { opacity = 1, blendMode = "normal", placement = "over" } = {},
+  { opacity = 1, blendMode = "normal", placement = "over", backdrop = null } = {},
 ) {
   const op = clamp01(opacity);
   if (op <= 0 || srcW <= 0 || srcH <= 0) return;
@@ -324,7 +324,7 @@ export function blendRgbaBuffers(
       // placement === "over"
       const outA = sa + da * (1 - sa);
       if (outA <= 0) continue;
-      if (da <= 0 || isNormal) {
+      if ((da <= 0 && !backdrop) || isNormal) {
         const inv = (1 - sa) * da;
         dst[di] = clamp255((src[si] * sa + dst[di] * inv) / outA);
         dst[di + 1] = clamp255((src[si + 1] * sa + dst[di + 1] * inv) / outA);
@@ -337,9 +337,17 @@ export function blendRgbaBuffers(
         const sr = src[si] / 255;
         const sg = src[si + 1] / 255;
         const sb = src[si + 2] / 255;
-        const [cr, cg, cb] = blendRgb(mode, br, bg, bb, sr, sg, sb);
-        const wBoth = sa * da;
-        const wSrc = sa * (1 - da);
+        const under = backdrop ? (1 - da) * backdrop[di + 3] / 255 : 0;
+        const coverage = da + under;
+        const [cr, cg, cb] = under > 0
+          ? blendRgb(mode,
+              (br * da + under * backdrop[di] / 255) / coverage,
+              (bg * da + under * backdrop[di + 1] / 255) / coverage,
+              (bb * da + under * backdrop[di + 2] / 255) / coverage,
+              sr, sg, sb)
+          : blendRgb(mode, br, bg, bb, sr, sg, sb);
+        const wBoth = sa * coverage;
+        const wSrc = sa * (1 - coverage);
         const wDst = (1 - sa) * da;
         dst[di] = clamp255(((wSrc * sr + wDst * br + wBoth * cr) / outA) * 255);
         dst[di + 1] = clamp255(((wSrc * sg + wDst * bg + wBoth * cg) / outA) * 255);
@@ -424,7 +432,7 @@ export function computeEuclideanDistance(targetMask, w, h) {
  * negative inside (`alpha >= 128`), positive outside (`alpha < 128`), with
  * sub-pixel edge precision on partial-alpha boundary pixels.
  */
-function computeSignedDistance(alphaPlane, w, h) {
+function computeSignedDistance(alphaPlane, w, h, boxLeft, boxTop, sourceBounds) {
   const n = w * h;
   const insideMask = new Uint8Array(n);
   const outsideMask = new Uint8Array(n);
@@ -434,22 +442,22 @@ function computeSignedDistance(alphaPlane, w, h) {
   }
   const distToInside = computeEuclideanDistance(insideMask, w, h);
   const distToOutside = computeEuclideanDistance(outsideMask, w, h);
+  const outsideLeft = Math.min(0, sourceBounds.left - boxLeft) - 1;
+  const outsideTop = Math.min(0, sourceBounds.top - boxTop) - 1;
+  const outsideRight = Math.max(w, sourceBounds.left + sourceBounds.width - boxLeft);
+  const outsideBottom = Math.max(h, sourceBounds.top + sourceBounds.height - boxTop);
   const sd = new Float32Array(n);
-  for (let i = 0; i < n; i += 1) {
-    const a = alphaPlane[i];
-    if (a > 0 && a < 255) {
-      // Smooth sub-pixel crossing on anti-aliased silhouette pixels.
-      if (a >= 128 && distToOutside[i] <= 1.5) {
-        sd[i] = 0.5 - a / 255;
-      } else if (a < 128 && distToInside[i] <= 1.5) {
-        sd[i] = 0.5 - a / 255;
-      } else {
-        sd[i] = a >= 128 ? -(distToOutside[i] - 0.5) : distToInside[i] - 0.5;
-      }
-    } else if (a === 255) {
-      sd[i] = -(distToOutside[i] - 0.5);
-    } else {
-      sd[i] = distToInside[i] - 0.5;
+  for (let y = 0, i = 0; y < h; y += 1) {
+    const vertical = Math.min(y - outsideTop, outsideBottom - y);
+    for (let x = 0; x < w; x += 1, i += 1) {
+      const a = alphaPlane[i];
+      const inside = a >= 128;
+      const distance = inside
+        ? Math.min(distToOutside[i], x - outsideLeft, outsideRight - x, vertical)
+        : distToInside[i];
+      sd[i] = a > 0 && a < 255 && distance <= 1.5
+        ? 0.5 - a / 255
+        : (inside ? -1 : 1) * (distance - 0.5);
     }
   }
   return sd;
@@ -785,7 +793,7 @@ export function renderGradientRgba(
 
 function isEffectActive(fx) {
   if (!fx || typeof fx !== "object") return false;
-  if (fx.enabled === false) return false;
+  if (fx.enabled === false || fx.opacity === 0) return false;
   if (fx.present === false) return false;
   return true;
 }
@@ -812,7 +820,7 @@ export function hasActiveEffects(effects) {
 }
 
 /** Computes required pixel padding around a layer's bounds for outward effects. */
-export function computeEffectsPadding(effects, ppi = 72) {
+export function computeEffectsPadding(effects, ppi = 72, includeInterior = false) {
   if (!effects || effects.disabled) return 0;
   let pad = 0;
 
@@ -820,18 +828,24 @@ export function computeEffectsPadding(effects, ppi = 72) {
     if (!isEffectActive(s)) continue;
     const sz = unitsToPixels(s.size, ppi);
     const pos = s.position || "outside";
-    if (pos === "outside") pad = Math.max(pad, Math.ceil(sz) + 2);
+    if (pos === "outside" || (includeInterior && pos === "inside")) pad = Math.max(pad, Math.ceil(sz) + 2);
     else if (pos === "center") pad = Math.max(pad, Math.ceil(sz * 0.5) + 2);
+  }
+  if (includeInterior) {
+    for (const fx of [effects.innerGlow, ...asArray(effects.innerShadow)]) {
+      if (!isEffectActive(fx)) continue;
+      pad = Math.max(pad, Math.ceil(1.3 * unitsToPixels(fx.size, ppi) + Math.abs(unitsToPixels(fx.distance, ppi))) + 2);
+    }
   }
   for (const ds of asArray(effects.dropShadow)) {
     if (!isEffectActive(ds)) continue;
     const sz = unitsToPixels(ds.size, ppi);
     const dist = unitsToPixels(ds.distance, ppi);
-    pad = Math.max(pad, Math.ceil(sz + dist) + 2);
+    pad = Math.max(pad, Math.ceil(sz * 1.3 + dist) + 2);
   }
   if (isEffectActive(effects.outerGlow)) {
     const sz = unitsToPixels(effects.outerGlow.size, ppi);
-    pad = Math.max(pad, Math.ceil(sz) + 2);
+    pad = Math.max(pad, Math.ceil(sz * 1.3) + 2);
   }
   // Cap padding defensively to avoid runaway allocations on corrupted descriptors.
   return Math.min(pad, 256);
@@ -900,6 +914,8 @@ export function renderLayerEffects({
   shapeBounds,
   docWidth,
   docHeight,
+  readBackdrop = null,
+  sourceBounds = { left: 0, top: 0, width: docWidth, height: docHeight },
   effects,
   fillOpacity = 1,
   patterns = null,
@@ -932,8 +948,44 @@ export function renderLayerEffects({
   // Lazy signed distance transform: computed once only if stroke, spread, or inner glow/shadow needs it.
   let sdCache = null;
   const getSd = () => {
-    if (!sdCache) sdCache = computeSignedDistance(shapeAlpha, boxWidth, boxHeight);
+    if (!sdCache) sdCache = computeSignedDistance(shapeAlpha, boxWidth, boxHeight, boxLeft, boxTop, sourceBounds);
     return sdCache;
+  };
+
+  const innerEffectAlpha = (size, choke, dx = 0, dy = 0) => {
+    const spread = size * choke;
+    const radius = size * (1 - choke);
+    const sd = spread > 0.25 ? getSd() : null;
+    const inverse = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const coverage = sd ? clamp01(spread + sd[i] + 0.5) : 0;
+      inverse[i] = Math.max(255 - shapeAlpha[i], clamp255(coverage * 255));
+    }
+    const sx = Math.round(dx);
+    const sy = Math.round(dy);
+    const pad = radius > 0.25 ? Math.min(256, Math.ceil(radius * 1.3) + 2) : 0;
+    if (!pad && !sx && !sy) return inverse;
+    const w = boxWidth + 2 * pad;
+    const h = boxHeight + 2 * pad;
+    const shifted = new Uint8Array(w * h).fill(255);
+    const x0 = Math.max(-pad - sx, sourceBounds.left - boxLeft);
+    const x1 = Math.min(boxWidth + pad - sx, sourceBounds.left + sourceBounds.width - boxLeft);
+    const y0 = Math.max(-pad - sy, sourceBounds.top - boxTop);
+    const y1 = Math.min(boxHeight + pad - sy, sourceBounds.top + sourceBounds.height - boxTop);
+    for (let y = y0; y < y1; y += 1) {
+      const sourceRow = Math.max(0, Math.min(boxHeight - 1, y)) * boxWidth;
+      const destRow = (y + pad + sy) * w + pad + sx;
+      for (let x = x0; x < x1; x += 1) {
+        shifted[destRow + x] = inverse[sourceRow + Math.max(0, Math.min(boxWidth - 1, x))];
+      }
+    }
+    if (!pad) return shifted;
+    const blurred = blurAlphaPlane(shifted, w, h, radius);
+    for (let y = 0; y < boxHeight; y += 1) {
+      const start = (pad + y) * w + pad;
+      inverse.set(blurred.subarray(start, start + boxWidth), y * boxWidth);
+    }
+    return inverse;
   };
 
   const behindEffects = [];
@@ -984,7 +1036,7 @@ export function renderLayerEffects({
     const spreadPx = size * chokePct;
     const blurPx = size * (1 - chokePct);
     const expanded = spreadPx > 0.25 ? dilateAlphaBySpread(shapeAlpha, getSd(), boxWidth, boxHeight, spreadPx) : shapeAlpha;
-    const blurred = blurPx > 0.25 ? blurAlphaPlane(expanded, boxWidth, boxHeight, blurPx) : expanded;
+    const blurred = blurPx > 0.25 ? blurAlphaPlane(expanded, boxWidth, boxHeight, blurPx) : new Uint8Array(expanded);
     for (let i = 0; i < n; i += 1) {
       const a = shapeAlpha[i];
       if (a === 255) blurred[i] = 0;
@@ -1018,7 +1070,7 @@ export function renderLayerEffects({
       const da = out[i + 3] / 255;
       const outA = sa + da * (1 - sa);
       if (outA <= 0) continue;
-      if (da <= 0 || isNormal) {
+      if ((da <= 0 && !backdrop) || isNormal) {
         const inv = (1 - sa) * da;
         out[i] = clamp255((overlayRgba[i] * sa + out[i] * inv) / outA);
         out[i + 1] = clamp255((overlayRgba[i + 1] * sa + out[i + 1] * inv) / outA);
@@ -1031,9 +1083,17 @@ export function renderLayerEffects({
         const sr = overlayRgba[i] / 255;
         const sg = overlayRgba[i + 1] / 255;
         const sb = overlayRgba[i + 2] / 255;
-        const [cr, cg, cb] = blendRgb(mode, br, bg, bb, sr, sg, sb);
-        const wBoth = sa * da;
-        const wSrc = sa * (1 - da);
+        const under = backdrop ? (1 - da) * backdrop[di + 3] / 255 : 0;
+        const coverage = da + under;
+        const [cr, cg, cb] = under > 0
+          ? blendRgb(mode,
+              (br * da + under * backdrop[di] / 255) / coverage,
+              (bg * da + under * backdrop[di + 1] / 255) / coverage,
+              (bb * da + under * backdrop[di + 2] / 255) / coverage,
+              sr, sg, sb)
+          : blendRgb(mode, br, bg, bb, sr, sg, sb);
+        const wBoth = sa * coverage;
+        const wSrc = sa * (1 - coverage);
         const wDst = (1 - sa) * da;
         out[i] = clamp255(((wSrc * sr + wDst * br + wBoth * cr) / outA) * 255);
         out[i + 1] = clamp255(((wSrc * sg + wDst * bg + wBoth * cg) / outA) * 255);
@@ -1096,9 +1156,9 @@ export function renderLayerEffects({
     const ig = effects.innerGlow;
     const size = Math.max(0, unitsToPixels(ig.size, ppi));
     const chokePct = clamp01((unitsToPixels(ig.choke, ppi) || 0) / 100);
-    const sd = getSd();
     const glowAlpha = new Uint8Array(n);
     if (ig.source === "center") {
+      const sd = getSd();
       // Distance inward from edge; center is darkest/deepest inside.
       for (let i = 0; i < n; i += 1) {
         if (shapeAlpha[i] === 0) continue;
@@ -1107,21 +1167,7 @@ export function renderLayerEffects({
         glowAlpha[i] = clamp255(frac * shapeAlpha[i]);
       }
     } else {
-      // Edge glow: invert shape alpha, dilate inward by choke, blur.
-      const inv = new Uint8Array(n);
-      for (let i = 0; i < n; i += 1) inv[i] = 255 - shapeAlpha[i];
-      const chokePx = size * chokePct;
-      const blurPx = size * (1 - chokePct);
-      const choked = new Uint8Array(n);
-      for (let i = 0; i < n; i += 1) {
-        if (chokePx > 0.25 && sd[i] < chokePx) {
-          const cov = clamp01(chokePx + sd[i] + 0.5);
-          choked[i] = Math.max(inv[i], clamp255(cov * 255));
-        } else {
-          choked[i] = inv[i];
-        }
-      }
-      const blurred = blurPx > 0.25 ? blurAlphaPlane(choked, boxWidth, boxHeight, blurPx) : choked;
+      const blurred = innerEffectAlpha(size, chokePct);
       for (let i = 0; i < n; i += 1) {
         glowAlpha[i] = shapeAlpha[i] ? blurred[i] : 0;
       }
@@ -1141,24 +1187,7 @@ export function renderLayerEffects({
     const dx = -dist * Math.cos(rad);
     const dy = dist * Math.sin(rad);
 
-    const inv = new Uint8Array(n);
-    for (let i = 0; i < n; i += 1) inv[i] = 255 - shapeAlpha[i];
-    const shifted = shiftAlphaPlane(inv, boxWidth, boxHeight, dx, dy);
-    // Pixels shifted in from outside the box are outside the shape (value 255).
-    const sx = Math.round(dx);
-    const sy = Math.round(dy);
-    if (sx !== 0 || sy !== 0) {
-      for (let y = 0; y < boxHeight; y += 1) {
-        const outsideY = y - sy < 0 || y - sy >= boxHeight;
-        for (let x = 0; x < boxWidth; x += 1) {
-          if (outsideY || x - sx < 0 || x - sx >= boxWidth) {
-            shifted[y * boxWidth + x] = 255;
-          }
-        }
-      }
-    }
-    const blurPx = size * (1 - chokePct);
-    const blurred = blurPx > 0.25 ? blurAlphaPlane(shifted, boxWidth, boxHeight, blurPx) : shifted;
+    const blurred = innerEffectAlpha(size, chokePct, dx, dy);
     const rgb = psdColorToRgb(is.color);
     applyInteriorOverlay(makeSolidBuffer(boxWidth, boxHeight, rgb, blurred), is.opacity ?? 0.75, is.blendMode || "multiply");
   }
@@ -1168,6 +1197,7 @@ export function renderLayerEffects({
   // sits on top of stroke[1], then composite ONCE behind `out` so anti-aliased
   // interior edges sum cleanly with zero halo seam.
   const strokes = asArray(effects.stroke);
+  let strokeBackdrop = null;
   let outsideStrokeLayer = null;
   for (let si = strokes.length - 1; si >= 0; si -= 1) {
     const st = strokes[si];
@@ -1259,24 +1289,17 @@ export function renderLayerEffects({
         strokeBuf[i + 3] = clamp255((fillRgba[i + 3] / 255) * effCov * stOp * 255);
       }
       const stMode = String(st.blendMode || "normal").toLowerCase();
-      if (stMode !== "normal" && stMode !== "dissolve") {
-        behindEffects.push({
-          data: strokeBuf,
-          left: boxLeft,
-          top: boxTop,
-          width: boxWidth,
-          height: boxHeight,
-          opacity: 1,
-          blendMode: stMode,
-        });
-      } else {
-        if (!outsideStrokeLayer) outsideStrokeLayer = new Uint8ClampedArray(n * 4);
-        blendRgbaBuffers(outsideStrokeLayer, boxWidth, boxHeight, strokeBuf, 0, 0, boxWidth, boxHeight, {
-          opacity: 1,
-          blendMode: "normal",
-          placement: "over",
-        });
+      if (!outsideStrokeLayer) outsideStrokeLayer = new Uint8ClampedArray(n * 4);
+      if (!strokeBackdrop && readBackdrop && stMode !== "normal" && stMode !== "dissolve") {
+        strokeBackdrop = readBackdrop(boxLeft, boxTop, boxWidth, boxHeight);
+        for (const effect of behindEffects) {
+          blendRgbaBuffers(strokeBackdrop, boxWidth, boxHeight, effect.data, 0, 0, boxWidth, boxHeight, effect);
+        }
       }
+      blendRgbaBuffers(outsideStrokeLayer, boxWidth, boxHeight, strokeBuf, 0, 0, boxWidth, boxHeight, {
+        blendMode: stMode,
+        backdrop: strokeBackdrop,
+      });
     }
   }
   if (outsideStrokeLayer) {

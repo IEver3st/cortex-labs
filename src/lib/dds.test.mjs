@@ -220,4 +220,13 @@ test("unsupported formats are named in error descriptions", () => {
   assert.equal(describeDdsPixelFormat(buildUncompressed({ dxgi: 95, pixel: [0] })), "BC6H_UF16 (DXGI 95)");
   assert.equal(parseDDSHeader(buildUncompressed({ dxgi: 95, pixel: [0] })), null);
   assert.equal(describeDdsPixelFormat(new ArrayBuffer(16)), "truncated header");
+  const bc6 = buildUncompressed({ dxgi: 95, pixel: new Uint8Array(16) });
+  const view = new DataView(bc6);
+  const options = { allowGpuOnly: true };
+  assert.equal(parseDDSHeader(bc6, options), null);
+  view.setUint32(140, 1, true);
+  assert.equal(parseDDSHeader(bc6, options).fmt, "BC6H_UF16");
+  assert.equal(parseDDSHeader(bc6.slice(0, -1), options), null);
+  view.setUint32(136, 4, true);
+  assert.equal(parseDDSHeader(bc6, options), null);
 });

@@ -1,12 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
-import { stat } from "@tauri-apps/plugin-fs";
-import { CircleAlert, Download, ImageOff, RefreshCw, Trash2, Undo2, X } from "lucide-react";
+import { CircleAlert, Download, RefreshCw, Trash2, Undo2, X } from "lucide-react";
 import { DropButton } from "./parts";
 import LiveryWriteDialog from "./LiveryWriteDialog";
-import { inspectLiveryImage } from "../../lib/livery-image.js";
 import {
   defaultLiveryPattern,
   fileNameOf,
@@ -17,10 +14,13 @@ import {
   liveryWriteLabel,
   MAX_LIVERY_NUMBER,
   parseLiveryPattern,
-  planLiveryWrite,
+  planVehicleLiveryWrite,
   stageLiveryFiles,
 } from "../../lib/livery-set.js";
+import { Thumb, useLiveryDictionaries, useLiveryImages, notifyLiveryDictionariesChanged } from "./liveryShared";
 import "./LiveriesPanel.css";
+
+export { Thumb, useLiveryDictionaries, useLiveryImages, notifyLiveryDictionariesChanged };
 
 /* Liveries inspector (Vehicle mode): the vehicle's texture liveries as the
    game numbers them, with images staged to replace or add to them and
@@ -29,95 +29,11 @@ import "./LiveriesPanel.css";
    up and rewrites the vehicle's own texture dictionaries; nothing is written
    until the user confirms there. */
 
-// Image sizes and thumbnails, read once per file version and shared by the
-// panel and the dialog. Keyed by path; `stamp` is the file's mtime and size.
-const imageCache = new Map();
-
-export function useLiveryImages(paths) {
-  const [, setVersion] = useState(0);
-  const key = paths.join("\n");
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      // One at a time: each read holds a whole image in memory.
-      for (const path of key ? key.split("\n") : []) {
-        if (cancelled) return;
-        let stamp = "";
-        try {
-          const info = await stat(path);
-          stamp = `${info.mtime?.getTime?.() ?? ""}:${info.size}`;
-        } catch (error) {
-          imageCache.set(path, { status: "error", stamp: "", error: "the file is missing or cannot be read" });
-          if (!cancelled) setVersion((value) => value + 1);
-          continue;
-        }
-        const cached = imageCache.get(path);
-        if (cached && cached.stamp === stamp && cached.status !== "loading") continue;
-        imageCache.set(path, { status: "loading", stamp });
-        if (!cancelled) setVersion((value) => value + 1);
-        try {
-          const image = await inspectLiveryImage(path);
-          imageCache.set(path, { status: "ready", stamp, ...image });
-        } catch (error) {
-          imageCache.set(path, { status: "error", stamp, error: String(error?.message || error) });
-        }
-        if (!cancelled) setVersion((value) => value + 1);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [key]);
-  return (path) => imageCache.get(path) || { status: "loading" };
-}
-
-const dictionaryListeners = new Set();
-
-export function notifyLiveryDictionariesChanged(modelPath) {
-  for (const listener of dictionaryListeners) listener(modelPath);
-}
-
-export function useLiveryDictionaries(modelPath, enabled) {
-  const [state, setState] = useState({ status: "idle", list: [], error: "" });
-  const [token, setToken] = useState(0);
-  useEffect(() => {
-    const listener = (changed) => {
-      if (samePath(changed, modelPath)) setToken((value) => value + 1);
-    };
-    dictionaryListeners.add(listener);
-    return () => dictionaryListeners.delete(listener);
-  }, [modelPath]);
-  useEffect(() => {
-    if (!enabled) {
-      setState({ status: "idle", list: [], error: "" });
-      return undefined;
-    }
-    let cancelled = false;
-    setState((current) => ({ status: "loading", list: current.list, error: "" }));
-    invoke("livery_dictionaries", { modelPath })
-      .then((result) => { if (!cancelled) setState({ status: "ready", list: result?.dictionaries || [], error: "" }); })
-      .catch((error) => { if (!cancelled) setState({ status: "error", list: [], error: String(error?.message || error) }); });
-    return () => { cancelled = true; };
-  }, [enabled, modelPath, token]);
-  const reload = useCallback(() => setToken((value) => value + 1), []);
-  return { ...state, reload };
-}
-
 let nextItemId = 0;
 const makeItemId = () => `l${Date.now().toString(36)}${(nextItemId += 1).toString(36)}`;
 
 function samePath(a, b) {
   return Boolean(a) && Boolean(b) && String(a).toLowerCase() === String(b).toLowerCase();
-}
-
-export function Thumb({ image, label }) {
-  if (image?.status === "ready" && image.thumb) return <img className="lv-liv-thumb" src={image.thumb} alt="" draggable={false} />;
-  if (image?.status === "error") {
-    return (
-      <span className="lv-liv-thumb is-empty" title={`${label} could not be read`}>
-        <ImageOff aria-hidden="true" />
-      </span>
-    );
-  }
-  return <span className="lv-liv-thumb is-loading" aria-hidden="true" />;
 }
 
 // What a slot's thumbnail shows: the staged image, else the smallest copy of
@@ -250,7 +166,7 @@ export default function LiveriesPanel({ s, head = null, canvas = null }) {
     if (image.status === "error") return [item.id, { error: image.error }];
     return [item.id, null];
   }).filter(([, value]) => value));
-  const plan = planLiveryWrite({ modelPath, dictionaries: dictionaries.list, pattern, items: set.items, removed, sources, signPrefix });
+  const plan = planVehicleLiveryWrite({ modelPath, dictionaries: dictionaries.list, pattern, items: set.items, removed, sources, signPrefix });
 
   const preview = (slot) => {
     const path = slot.item ? slot.item.path : largestCopy(slot)?.texture.path;

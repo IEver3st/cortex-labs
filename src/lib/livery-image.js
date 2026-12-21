@@ -1,9 +1,7 @@
-// Reads livery images for the Liveries panel and the write. Files are read
-// through the desktop host; PSD and PDN go through their own decoders, and
-// everything else is decoded, thumbnailed and encoded in the livery worker.
-
+import { invoke } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { createWorkerClient } from "./worker-client.js";
+import { encodePreparedLiveryTarget, normalizeLiveryFormat } from "./livery-texture.js";
 import { decodePdnRgba, decodePsdRgba } from "./viewer-utils.js";
 
 let client = null;
@@ -13,6 +11,12 @@ function liveryWorker() {
     { label: "Livery worker", timeoutMs: 180_000 },
   );
   return client;
+}
+
+function desktopInvoke() {
+  if (typeof window === "undefined") return null;
+  if (typeof window.__TAURI_INTERNALS__?.invoke !== "function") return null;
+  return invoke;
 }
 
 function extensionOf(path) {
@@ -34,7 +38,68 @@ function failure(error) {
   return new Error(String(error?.message || error || "it could not be read").replace(/\.$/, ""));
 }
 
-/** `{ width, height, thumb }` for an image file; `thumb` is a PNG data URL. */
+function normalizeTargets(targets, options, isDesktop) {
+  const fallbackFormat = options?.format;
+  const fallbackForce = Boolean(options?.forceReencode);
+  return (targets || []).map(({ width, height, levels, format, forceReencode }) => {
+    const chosen = format ?? fallbackFormat;
+    return {
+      width,
+      height,
+      levels,
+      ...(chosen ? { format: normalizeLiveryFormat(chosen, { native: isDesktop }) } : {}),
+      ...(forceReencode || fallbackForce ? { forceReencode: true } : {}),
+    };
+  });
+}
+
+async function encodePreparedOutputs(preparedList, nativeInvoke) {
+  let activeInvoke = nativeInvoke;
+  const results = [];
+  for (const prepared of preparedList) {
+    const encoded = await encodePreparedLiveryTarget(prepared, {
+      invoke: activeInvoke,
+      fallbackEncode: async (item, error) => {
+        if (error && activeInvoke) {
+          console.warn("[liveries] Native DDS encoder failed, falling back to JS:", error);
+          activeInvoke = null;
+        }
+        const rgba = new Uint8Array(item.rgba);
+        const fallback = await liveryWorker().request(
+          {
+            op: "build",
+            targets: [{
+              width: item.width,
+              height: item.height,
+              levels: item.mipCount,
+              format: item.format,
+              forceReencode: true,
+            }],
+            rgba,
+            width: item.width,
+            height: item.height,
+          },
+          [rgba.buffer],
+        );
+        return fallback.outputs[0];
+      },
+    });
+    results.push(encoded);
+  }
+  return results;
+}
+
+async function buildTargetsWithPayload(payload, transfer, targets, options) {
+  const nativeInvoke = desktopInvoke();
+  const normalizedTargets = normalizeTargets(targets, options, Boolean(nativeInvoke));
+  if (nativeInvoke) {
+    const prepared = await liveryWorker().request({ op: "prepare", targets: normalizedTargets, ...payload }, transfer);
+    return encodePreparedOutputs(prepared.outputs, nativeInvoke);
+  }
+  const result = await liveryWorker().request({ op: "build", targets: normalizedTargets, ...payload }, transfer);
+  return result.outputs;
+}
+
 export async function inspectLiveryImage(path) {
   try {
     const { payload, transfer } = await workerInput(path);
@@ -45,28 +110,24 @@ export async function inspectLiveryImage(path) {
   }
 }
 
-/**
- * The image at `path` built for each target `{ width, height, levels }`:
- * `[{ bytes, width, height, format, levels, passthrough }]`, in target order.
- */
-export async function buildLiveryTextures(path, targets) {
+export async function buildLiveryTextures(path, targets, options) {
   try {
     const { payload, transfer } = await workerInput(path);
-    const result = await liveryWorker().request({ op: "build", targets: targets.map(({ width, height, levels }) => ({ width, height, levels })), ...payload }, transfer);
-    return result.outputs;
+    return await buildTargetsWithPayload(payload, transfer, targets, options);
   } catch (error) {
     throw failure(error);
   }
 }
 
-export async function buildLiveryTexturesFromRgba(image, targets) {
+export async function buildLiveryTexturesFromRgba(image, targets, options) {
   try {
     const rgba = new Uint8Array(image.rgba);
-    const result = await liveryWorker().request(
-      { op: "build", targets: targets.map(({ width, height, levels }) => ({ width, height, levels })), rgba, width: image.width, height: image.height },
+    return await buildTargetsWithPayload(
+      { rgba, width: image.width, height: image.height },
       [rgba.buffer],
+      targets,
+      options,
     );
-    return result.outputs;
   } catch (error) {
     throw failure(error);
   }

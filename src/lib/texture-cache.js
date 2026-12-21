@@ -1,7 +1,7 @@
 /**
  * Shared GPU texture cache used by the viewers.
  *
- * Entries are keyed by `path::flip` (never by reload token) so a file-watch
+ * Entries are keyed by `path::flip[::clamp]` (never by reload token) so a file-watch
  * save replaces the previous decode instead of accumulating 4K textures.
  * A replaced texture that is still referenced by another viewer is "retired":
  * it leaves the map immediately and is disposed when its last ref is released.
@@ -24,9 +24,9 @@ function readDimension(image, keys) {
   return 0;
 }
 
-export function getTextureCacheKey(path, flipY) {
+export function getTextureCacheKey(path, flipY, clampToEdge = false) {
   if (!path) return "";
-  return `${path.toString()}::${flipY ? "fy" : "nf"}`;
+  return `${path.toString()}::${flipY ? "fy" : "nf"}${clampToEdge ? "::clamp" : ""}`;
 }
 
 /**

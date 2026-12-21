@@ -342,7 +342,7 @@ function prepareNativeUvChannels(geometry) {
 
   if (!geometry.userData.nativeUvRestore) {
     geometry.userData.nativeUvRestore = {
-      uv: geometry.attributes.uv || null,
+      uv: gtaUvSets[0] || null,
       uv1: geometry.attributes.uv1 || null,
       uv2: geometry.attributes.uv2 || null,
       uv3: geometry.attributes.uv3 || null,

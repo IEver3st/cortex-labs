@@ -25,6 +25,7 @@ const FOURCC_BC4S = fourCC("BC4S");
 const FOURCC_BC5U = fourCC("BC5U");
 const FOURCC_BC5S = fourCC("BC5S");
 const FOURCC_DX10 = fourCC("DX10");
+const FOURCC_ETC1 = fourCC("ETC1");
 
 const DXGI = {
   BC1_UNORM: 71, BC1_UNORM_SRGB: 72,
@@ -32,6 +33,7 @@ const DXGI = {
   BC3_UNORM: 77, BC3_UNORM_SRGB: 78,
   BC4_UNORM: 80, BC4_SNORM: 81,
   BC5_UNORM: 83, BC5_SNORM: 84,
+  BC6H_UF16: 95, BC6H_SF16: 96,
   BC7_UNORM: 98, BC7_UNORM_SRGB: 99,
   R8G8B8A8_UNORM: 28, R8G8B8A8_UNORM_SRGB: 29,
   B8G8R8A8_UNORM: 87, B8G8R8A8_UNORM_SRGB: 91,
@@ -600,6 +602,9 @@ function getFormatInfo(fmt, header = null) {
     return { blockBytes: header.layout.bitCount >> 3, blockSize: 1, decode: createMaskedDecoder(header.layout) };
   }
   switch (fmt) {
+    case "ETC1": return { blockBytes: 8, blockSize: 4 };
+    case "BC6H_UF16":
+    case "BC6H_SF16": return { blockBytes: 16, blockSize: 4 };
     case "DXT1": return { blockBytes: 8, blockSize: 4, decode: decodeDXT1 };
     case "DXT3": return { blockBytes: 16, blockSize: 4, decode: decodeDXT3 };
     case "DXT5": return { blockBytes: 16, blockSize: 4, decode: decodeDXT5 };
@@ -613,7 +618,18 @@ function getFormatInfo(fmt, header = null) {
   }
 }
 
+function toBytes(buffer) {
+  if (buffer instanceof Uint8Array) return buffer;
+  if (ArrayBuffer.isView(buffer)) {
+    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  }
+  return new Uint8Array(buffer);
+}
+
+const MAX_DDS_DIMENSION = 16384;
+
 function flipRows(rgba, w, h) {
+  if (h <= 1) return;
   const stride = w * 4;
   const tmp = new Uint8Array(stride);
   for (let top = 0, bot = h - 1; top < bot; top++, bot--) {
@@ -639,8 +655,8 @@ function getMipSize(w, h, info) {
 // Textures at or below this size get GPU-generated mips instead of decoded ones.
 export const MIP_DECODE_THRESHOLD = 1024;
 
-export function parseDDSHeader(buffer) {
-  const data = new Uint8Array(buffer);
+export function parseDDSHeader(buffer, { allowGpuOnly = false } = {}) {
+  const data = toBytes(buffer);
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 
   if (data.length < 128) return null;
@@ -654,7 +670,7 @@ export function parseDDSHeader(buffer) {
   const flags = view.getUint32(8, true);
   const height = view.getUint32(12, true);
   const width = view.getUint32(16, true);
-  const mipMapCount = (flags & DDSD_MIPMAPCOUNT) ? view.getUint32(28, true) : 1;
+  const mipMapCount = (flags & DDSD_MIPMAPCOUNT) ? Math.max(1, view.getUint32(28, true)) : 1;
 
   const pfFlags = view.getUint32(80, true);
   const pfFourCC = view.getUint32(84, true);
@@ -679,6 +695,12 @@ export function parseDDSHeader(buffer) {
         case DXGI.BC3_UNORM_SRGB: fmt = "DXT5"; srgb = true; break;
         case DXGI.BC4_UNORM: case DXGI.BC4_SNORM: fmt = "BC4"; break;
         case DXGI.BC5_UNORM: case DXGI.BC5_SNORM: fmt = "BC5"; break;
+        case DXGI.BC6H_UF16:
+        case DXGI.BC6H_SF16:
+          if (!allowGpuOnly || view.getUint32(132, true) !== D3D10_RESOURCE_DIMENSION_TEXTURE2D ||
+              view.getUint32(140, true) !== 1 || (view.getUint32(136, true) & 4)) return null;
+          fmt = DXGI_NAMES[dxgiFormat];
+          break;
         case DXGI.BC7_UNORM: fmt = "BC7"; break;
         case DXGI.BC7_UNORM_SRGB: fmt = "BC7"; srgb = true; break;
         case DXGI.R8G8B8A8_UNORM: case DXGI.R8G8B8A8_UNORM_SRGB: fmt = "RGBA"; break;
@@ -696,6 +718,10 @@ export function parseDDSHeader(buffer) {
       }
     } else {
       switch (pfFourCC) {
+        case FOURCC_ETC1:
+          if (!allowGpuOnly) return null;
+          fmt = "ETC1";
+          break;
         case FOURCC_DXT1: fmt = "DXT1"; break;
         case FOURCC_DXT3: fmt = "DXT3"; break;
         case FOURCC_DXT5: fmt = "DXT5"; break;
@@ -726,10 +752,11 @@ export function parseDDSHeader(buffer) {
 
   const info = getFormatInfo(fmt, { layout });
   if (!info) return null;
-  if (!width || !height) return null;
+  if (!width || !height || width > MAX_DDS_DIMENSION || height > MAX_DDS_DIMENSION) return null;
+  if (!info.decode && (view.getUint32(112, true) & 0x200)) return null;
 
   const baseSize = getMipSize(width, height, info);
-  if (dataOffset + baseSize > data.length) {
+  if (!Number.isSafeInteger(baseSize) || baseSize <= 0 || dataOffset + baseSize > data.length) {
     console.warn("[DDS] Not enough data for base mip level");
     return null;
   }
@@ -767,9 +794,11 @@ export function shouldDecodeMipChain(width, height) {
  * Returns [] when the file is truncated at the base level.
  */
 export function readCompressedMipmaps(buffer, header) {
-  const data = new Uint8Array(buffer);
+  const data = toBytes(buffer);
   const info = getFormatInfo(header.fmt, header);
   if (!info || info.blockSize === 1) return [];
+  if (!header.width || !header.height || header.width > MAX_DDS_DIMENSION || header.height > MAX_DDS_DIMENSION) return [];
+  if (!Number.isInteger(header.dataOffset) || header.dataOffset < 0) return [];
   const mipmaps = [];
   let offset = header.dataOffset;
   let mw = header.width;
@@ -795,10 +824,15 @@ export function readCompressedMipmaps(buffer, header) {
 export function decodeDDSLevels(buffer, { decodeMips = true, header = null, flipY = true } = {}) {
   const parsed = header || parseDDSHeader(buffer);
   if (!parsed) return null;
-  const data = new Uint8Array(buffer);
+  const data = toBytes(buffer);
   const info = getFormatInfo(parsed.fmt, parsed);
-  if (!info) return null;
+  if (!info?.decode) return null;
   const { width, height, mipMapCount, dataOffset } = parsed;
+  if (!width || !height || width > MAX_DDS_DIMENSION || height > MAX_DDS_DIMENSION) return null;
+  const baseSize = getMipSize(width, height, info);
+  if (!Number.isInteger(dataOffset) || dataOffset < 0 || !Number.isSafeInteger(baseSize) || baseSize <= 0 || dataOffset + baseSize > data.length) {
+    return null;
+  }
 
   const baseRgba = new Uint8Array(width * height * 4);
   info.decode(data, dataOffset, width, height, baseRgba);
@@ -806,9 +840,10 @@ export function decodeDDSLevels(buffer, { decodeMips = true, header = null, flip
   const levels = [{ data: baseRgba, width, height }];
 
   if (decodeMips) {
-    let mipOffset = dataOffset + getMipSize(width, height, info);
+    let mipOffset = dataOffset + baseSize;
     let mw = width, mh = height;
     for (let level = 1; level < mipMapCount; level++) {
+      if (mw === 1 && mh === 1) break;
       mw = Math.max(1, mw >> 1);
       mh = Math.max(1, mh >> 1);
       const mipSize = getMipSize(mw, mh, info);
