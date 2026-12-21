@@ -1,79 +1,68 @@
-Cortex Studio Source-Available License 1.0
+Cortex Studio License 2.0
 
 Copyright (c) 2026 Ever3st. All rights reserved.
 
-This license covers Cortex Studio 5.0.0 and later, in source and binary form
-(the "Software"). Ever3st (the "Licensor") makes the Software available free
-of charge on the terms below. Using, copying, building, or modifying the
-Software means you accept them.
+This license covers Cortex Studio 7.0.0 and later (the "Software"), including
+its installers, updates, bundled files, and source code. Ever3st (the
+"Licensor") makes the app available on the terms below. Downloading,
+installing, or using the Software means you accept them.
 
-The source code is published so people can use it, learn from it, and help
-improve it. It is not open source: you may not redistribute, resell, or
-rebrand the Software.
-
-A "modified version" is any work based on the Software or a substantial
-portion of its source code, however much it changes. Adding features
-(including AI features), changing or replacing the interface, renaming it,
-or combining it with other code still makes a modified version, and
-everything this license says about the Software applies to it.
+The Software is proprietary. Its source code is not published, and nothing in
+this license entitles you to receive it.
 
 1. What you may do
 
    a. Use. Download, install, and run the Software for any purpose, personal
-      or commercial.
+      or commercial, on as many of your own devices as you like.
 
    b. Keep what you make. Everything you create with the Software, such as
       liveries, textures, templates, previews, captures, and exports, belongs
       to you or to the owner of the material you started from. This license
       places no restriction on it.
 
-   c. Study and modify. Read the source code, build it, and modify it. You,
-      and members of your own team or organisation, may use a modified version
-      for any purpose, including commercial work, as long as it is not
-      distributed to anyone else.
+   c. Back up. Keep copies of the installers for your own use.
 
-   d. Contribute. Fork the official repository on GitHub, as GitHub's Terms of
-      Service allow, solely to prepare changes and submit them to the official
-      repository. A fork must keep this license and all notices, and must not
-      be used to publish builds, releases, or packages of the Software.
+   d. Share links. Linking to the official repository, releases, or website is
+      always allowed.
 
 2. What you may not do
 
-   Except as section 1 allows, and unless the Licensor gives you prior written
-   permission, you may not:
+   Unless the Licensor gives you prior written permission, you may not:
 
    a. Redistribute. Distribute, publish, upload, mirror, or otherwise make
-      available the Software, a modified version of it, or a substantial
-      portion of its source code, in source or binary form, whether or not you
-      charge for it. Linking to the official repository or its releases is
-      always allowed.
+      available the Software, a modified version of it, or a substantial part
+      of it, whether or not you charge for it.
 
-   b. Resell. Sell, rent, lease, license, or sublicense the Software or a
-      modified version of it; bundle it with another product or service; place
-      it behind a paywall, subscription, donation gate, or access fee; or offer
-      it as a hosted service.
+   b. Resell. Sell, rent, lease, license, or sublicense the Software; bundle
+      it with another product or service; place it behind a paywall,
+      subscription, donation gate, or access fee; or offer it as a hosted
+      service.
 
-   c. Rebrand. Remove or alter copyright notices, attribution, or this
-      license; present the Software or a modified version of it as your own
-      work or as another person's product; or release it under another name,
-      with a new interface, or as a new product, free or paid.
+   c. Modify or reverse engineer. Modify the Software, make works based on it,
+      or decompile, disassemble, or otherwise try to extract its source code,
+      except where the law gives you that right regardless of this license.
 
-   d. Use the names. Use "Cortex Studio", "Cortex Labs", or the Licensor's
-      logos to name, promote, or imply endorsement of anything else.
+   d. Bypass access controls. Remove, disable, or work around sign-in,
+      signature, or paid feature checks in the Software.
 
-3. Contributions
+   e. Rebrand. Remove or alter copyright notices, attribution, or this
+      license, or present the Software as your own work or as another person's
+      product.
 
-   By submitting a contribution to the official repository, such as a pull
-   request or patch, you grant the Licensor a perpetual, worldwide,
-   non-exclusive, royalty-free, irrevocable license to use, copy, modify,
-   distribute, sublicense, and relicense that contribution as part of the
-   Software or otherwise, and you confirm that you have the right to grant it.
+   f. Use the names. Use "Cortex Studio", "Cortex Labs", or the Licensor's
+      logos to name, promote, or imply endorsement of anything else. Saying
+      that you made something with Cortex Studio is fine.
+
+3. Paid features
+
+   Some features may need an account or a purchase. Any terms shown when you
+   buy them apply in addition to this license.
 
 4. Third-party components
 
-   Components listed in THIRD_PARTY_NOTICES.md are licensed under their own
-   terms. Nothing in this license limits the rights those terms give you for
-   those components.
+   The Software includes components under their own licenses, listed in
+   THIRD_PARTY_NOTICES.md. Nothing in this license limits the rights those
+   licenses give you for those components.
 
 5. Game and creator content
 
@@ -88,7 +77,7 @@ everything this license says about the Software applies to it.
    If you break these terms, your rights under this license end
    automatically. If it is your first breach and you correct it, including
    removing anything you distributed, within 30 days of being notified, your
-   rights are restored.
+   rights are restored. Section 1b survives termination.
 
 7. No warranty
 
@@ -98,13 +87,17 @@ everything this license says about the Software applies to it.
 
 8. Limitation of liability
 
-   IN NO EVENT SHALL THE LICENSOR OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM,
-   DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR
-   OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE
-   USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+   TO THE EXTENT THE LAW ALLOWS, IN NO EVENT SHALL THE LICENSOR OR
+   CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER
+   IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE
+   SOFTWARE.
 
 9. Earlier versions
 
-   Cortex Studio 4.1.0 and earlier remain under the licenses they were
-   published with at https://github.com/IEver3st/cortex-labs. This license
-   does not change those terms for those versions.
+   Cortex Studio 5.0.0 through the last 6.x release, including the source
+   published for those versions at https://github.com/IEver3st/cortex-labs,
+   remain under the Cortex Studio Source-Available License 1.0
+   (LICENSE-SOURCE-AVAILABLE). That license does not apply to 7.0.0 or later.
+   Versions 4.1.0 and earlier remain under the licenses they were published
+   with. This license does not change the terms of any earlier version.
