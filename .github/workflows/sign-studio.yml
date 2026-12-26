@@ -1,0 +1,92 @@
+name: Sign Studio draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+      draft_id:
+        required: true
+        type: string
+      nsis_sha256:
+        required: true
+        type: string
+      msi_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-studio
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.repository == 'IEver3st/cortex-labs' && github.ref == 'refs/heads/main' && github.actor == 'IEver3st' && github.triggering_actor == 'IEver3st'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ inputs.version }}
+      DRAFT_ID: ${{ inputs.draft_id }}
+      NSIS_SHA256: ${{ inputs.nsis_sha256 }}
+      MSI_SHA256: ${{ inputs.msi_sha256 }}
+    steps:
+      - name: Download only the two approved draft installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:VERSION -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z' -or $env:DRAFT_ID -cnotmatch '^[1-9][0-9]*\z') { throw 'Invalid draft.' }
+          foreach ($hash in $env:NSIS_SHA256, $env:MSI_SHA256) {
+            if ($hash -cnotmatch '^[a-f0-9]{64}\z') { throw 'Invalid SHA-256.' }
+          }
+          $release = gh api "repos/IEver3st/cortex-labs/releases/$env:DRAFT_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $release.draft -ne $true -or $release.prerelease -ne $false -or $release.tag_name -cne "v$env:VERSION" -or $release.assets.Count -ne 2) { throw 'Expected an unsigned Studio draft.' }
+          $public = Invoke-WebRequest "https://github.com/IEver3st/cortex-labs/releases/tag/v$env:VERSION" -Method Head -SkipHttpErrorCheck
+          if ($public.StatusCode -ne 404) { throw 'Version is public or unavailable for signing.' }
+          $nsis = "Cortex.Studio_${env:VERSION}_x64-setup.exe"
+          $msi = "Cortex.Studio_${env:VERSION}_x64_en-US.msi"
+          foreach ($file in $nsis, $msi) {
+            $asset = @($release.assets | Where-Object name -CEQ $file)
+            if ($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded') { throw 'Missing installer.' }
+            $headers = @{Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/octet-stream'}
+            Invoke-WebRequest "https://api.github.com/repos/IEver3st/cortex-labs/releases/assets/$($asset[0].id)" -Headers $headers -OutFile $file
+          }
+          if ((Get-FileHash -LiteralPath $nsis).Hash -ne $env:NSIS_SHA256 -or (Get-FileHash -LiteralPath $msi).Hash -ne $env:MSI_SHA256) { throw 'Unexpected installer digest.' }
+
+      - name: Verify the pinned Tauri CLI
+        run: |
+          Invoke-WebRequest 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/cargo-tauri-x86_64-pc-windows-msvc.zip' -OutFile tauri.zip
+          if ((Get-FileHash -LiteralPath tauri.zip).Hash -ne '563cb2aef280c393688cebaff1a9fd4a2f6df4fdb9be2c665ff3c798a4ffe7c2') { throw 'Unexpected signer digest.' }
+          Expand-Archive -LiteralPath tauri.zip -DestinationPath signer
+
+      - name: Sign the installers without executing them
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY -or !$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { throw 'Missing signing credentials.' }
+          foreach ($file in "Cortex.Studio_${env:VERSION}_x64-setup.exe", "Cortex.Studio_${env:VERSION}_x64_en-US.msi") {
+            & ./signer/cargo-tauri.exe signer sign --app-version $env:VERSION $file
+            if ($LASTEXITCODE -or !(Test-Path -LiteralPath "$file.sig" -PathType Leaf)) { throw 'Signing failed.' }
+          }
+
+      - name: Attach only the two signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api "repos/IEver3st/cortex-labs/releases/$env:DRAFT_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $release.draft -ne $true -or $release.prerelease -ne $false -or $release.tag_name -cne "v$env:VERSION" -or $release.assets.Count -ne 2) { throw 'Draft changed.' }
+          $nsis = "Cortex.Studio_${env:VERSION}_x64-setup.exe"
+          $msi = "Cortex.Studio_${env:VERSION}_x64_en-US.msi"
+          if (($release.assets | Where-Object name -CEQ $nsis).digest -cne "sha256:$env:NSIS_SHA256" -or ($release.assets | Where-Object name -CEQ $msi).digest -cne "sha256:$env:MSI_SHA256") { throw 'Installer changed.' }
+          foreach ($file in "$nsis.sig", "$msi.sig") {
+            $uri = "https://uploads.github.com/repos/IEver3st/cortex-labs/releases/$env:DRAFT_ID/assets?name=$file"
+            $asset = Invoke-RestMethod -Method Post -Uri $uri -Headers @{Authorization = "Bearer $env:GH_TOKEN"} -InFile $file -ContentType 'application/octet-stream'
+            if ($asset.state -cne 'uploaded' -or $asset.name -cne $file) { throw 'Signature upload failed.' }
+          }
